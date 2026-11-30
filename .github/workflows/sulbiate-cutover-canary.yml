@@ -21,7 +21,7 @@ concurrency:
 jobs:
   sulbiate:
     # Temporary, same-repository canary for the cutover branch only.
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/oswm-ohsome-v2-cutover'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/sulbiate-acquisition-recovery'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -53,6 +53,7 @@ jobs:
           set -euxo pipefail
           git -C oswm_codebase rev-parse HEAD
           git rev-parse HEAD
+          cp -r data/raw "$RUNNER_TEMP/sulbiate-raw-before"
           cp quality_check/completeness/data.json "$RUNNER_TEMP/sulbiate-before.json"
           bash oswm_codebase/runners/daily.sh 2>&1 | tee "$RUNNER_TEMP/sulbiate-daily.log"
       - name: Validate products, archived observations and cached-road refresh
@@ -67,6 +68,7 @@ jobs:
           import json
           import os
           from pathlib import Path
+          import geopandas as gpd
 
           def read(path):
               return json.loads(Path(path).read_text(encoding="utf-8"))
@@ -87,12 +89,26 @@ jobs:
               assert len(acquisition["sha256"]) == 64
               assert acquisition.get("parse_seconds") is not None
           else:
-              # OSMnx does not expose an Overpass replication cutoff here.
-              assert acquisition.get("acquired_at"), "Missing Overpass retrieval time"
+              assert acquisition.get("snapshot_timestamp") and acquisition["response_body_bytes"] > 0
+          for source in sorted((Path(os.environ["RUNNER_TEMP"]) / "sulbiate-raw-before").glob("*.parquet")):
+              def geometries(path):
+                  frame = gpd.read_parquet(path)
+                  if frame.empty:
+                      return {}
+                  assert not frame.duplicated(["element", "id"]).any()
+                  return frame.set_index(["element", "id"]).geometry.to_dict()
+              old = geometries(source)
+              new = geometries(Path("data/raw") / source.name)
+              shared = old.keys() & new.keys()
+              print(source.stem, "previous", len(old), "current", len(new),
+                    "added", sorted(new.keys() - old.keys()), "removed", sorted(old.keys() - new.keys()),
+                    "changed geometry", sorted(k for k in shared if not old[k].equals(new[k])))
+              assert not old or new, f"Previously populated layer {source.stem} is empty"
           before = read(Path(os.environ["RUNNER_TEMP"]) / "sulbiate-before.json")
           after = read("quality_check/completeness/data.json")
           assert snapshot(before, "2026-11-11")
-          assert snapshot(before, "2026-11-11") == snapshot(after, "2026-11-11")
+          for date in set(before["timestamps"]) - {"2026-08-01", "2026-09-01", "2026-10-01"}:
+              assert snapshot(before, date) == snapshot(after, date), date
           assert {"2026-08-01", "2026-09-01", "2026-10-01"} <= set(after["metadata"]["unavailable_history"])
           latest = after["timestamps"][-1]
           assert latest > "2026-11-11"
@@ -109,5 +125,6 @@ jobs:
           path: |
             ${{ runner.temp }}/sulbiate-daily.log
             data/updates/acquisition.json
+            data/processed/roads_for_completeness.parquet.source.json
             data/updates/pipeline_decision.json
             data/updates/pipeline_failures.txt

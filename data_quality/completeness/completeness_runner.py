@@ -47,9 +47,8 @@ def main():
                 existing_data = json.load(f)
             existing_ts = existing_data.get("timestamps", [])
             p(f"Found existing data.json with {len(existing_ts)} timestamps: {existing_ts}")
-        except Exception as e:
-            p(f"Could not load existing data.json: {e}")
-            existing_data = None
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("Could not read archived completeness observations") from exc
 
     # 3. Run analysis
     import time

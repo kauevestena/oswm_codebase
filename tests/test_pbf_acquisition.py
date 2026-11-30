@@ -288,26 +288,27 @@ def test_download_limit_with_and_without_content_length(tmp_path, monkeypatch, c
 def test_pbf_runs_only_after_all_overpass_attempts_and_restores_settings(monkeypatch):
     calls = []
     fake = SimpleNamespace(settings=SimpleNamespace(overpass_url="original"))
-    def overpass(*args):
-        calls.append(fake.settings.overpass_url)
+    def overpass(ox, endpoint, *args):
+        calls.append(endpoint)
         raise RuntimeError("offline")
     def fallback(*args, **kwargs):
         assert fake.settings.overpass_url == "original"
         calls.append("pbf")
         return "pbf features"
-    fake.features_from_polygon = overpass
+    monkeypatch.setattr("overpass_acquisition._fetch_current", overpass)
     monkeypatch.setattr(pbf, "features_from_polygon_pbf", fallback)
     assert features_from_polygon_with_failover(fake, AOI, TAGS, endpoints=("one", "two"), sleep=lambda _: None, pbf_options={}) == "pbf features"
     assert calls == ["one", "one", "two", "two", "pbf"]
-    fake.features_from_polygon = lambda *a: "live features"
-    assert features_from_polygon_with_failover(fake, AOI, TAGS, pbf_options={}) == "live features"
+    live = SimpleNamespace(attrs={pbf.PROVENANCE_KEY: {}})
+    monkeypatch.setattr("overpass_acquisition._fetch_current", lambda *args: live)
+    assert features_from_polygon_with_failover(fake, AOI, TAGS, pbf_options={}) is live
     assert calls.count("pbf") == 1
 
 
 def test_disabled_pbf_and_combined_failure(monkeypatch):
     fake = SimpleNamespace(settings=SimpleNamespace(overpass_url="original"))
     def unavailable(*args, **kwargs): raise RuntimeError("provider unavailable")
-    fake.features_from_polygon = unavailable
+    monkeypatch.setattr("overpass_acquisition._fetch_current", unavailable)
     monkeypatch.setattr(pbf, "features_from_polygon_pbf", unavailable)
     for options in [None, {}]:
         with pytest.raises(OverpassAcquisitionError) as error:
@@ -400,7 +401,7 @@ def test_completeness_pbf_fallback_persists_only_roads_and_provenance(tmp_path, 
         calls.append("pbf")
         return features
 
-    monkeypatch.setattr(osmnx, "features_from_polygon", unavailable)
+    monkeypatch.setattr("overpass_acquisition._fetch_current", unavailable)
     monkeypatch.setattr(pbf, "features_from_polygon_pbf", fallback)
     cache = tmp_path / "roads.parquet"
     load = load_function("data_quality/completeness/completeness_lib.py", "fetch_or_load_roads", dict(
@@ -431,11 +432,12 @@ def test_timeout_reaches_pbf_after_both_overpass_endpoints(monkeypatch):
     endpoints_seen = []
     settings = SimpleNamespace(overpass_url="original")
 
-    def hang(*args):
-        endpoints_seen.append(settings.overpass_url)
+    def hang(ox, endpoint, *args):
+        endpoints_seen.append(endpoint)
         time.sleep(5)
 
-    ox = SimpleNamespace(settings=settings, features_from_polygon=hang)
+    ox = SimpleNamespace(settings=settings)
+    monkeypatch.setattr("overpass_acquisition._fetch_current", hang)
     original_signal = signal.getsignal(signal.SIGALRM)
     expected = object()
     monkeypatch.setattr(pbf, "features_from_polygon_pbf", lambda *_args, **_kwargs: expected)
@@ -463,3 +465,78 @@ def test_snapshot_comparison_ignores_column_and_row_order_but_not_geometry(tmp_p
     moved = candidate.copy()
     moved.at[0, "geometry"] = Point(9.0001, 45)
     assert not same(moved, path)
+
+
+@pytest.mark.parametrize("case", ["outside", "enclosing", "missing_node", "newer_node", "changed_members"])
+def test_clipped_foot_access_boundary_needs_complete_dated_evidence(tmp_path, monkeypatch, case):
+    cutoff = datetime(2026, 11, 27, tzinfo=timezone.utc)
+    xml = XML.replace("</osm>", '''
+      <relation id="1024507" version="33">
+        <member type="way" ref="400" role="outer"/>
+        <tag k="type" v="boundary"/><tag k="boundary" v="national_park"/><tag k="foot" v="yes"/>
+      </relation></osm>''')
+    source = write_pbf(tmp_path, xml=xml)
+    coords = [(-2, -2), (2, -2), (2, 2), (-2, 2)] if case == "enclosing" else [(6, 45), (7, 45), (7, 46), (6, 46)]
+    nodes = [dict(type="node", id=i, lon=x, lat=y) for i, (x, y) in enumerate(coords, 1)]
+    members = [dict(type="way", ref=401 if case == "changed_members" else 400, role="outer")]
+    elements = [dict(type="relation", id=1024507, version=33, members=members),
+                dict(type="way", id=400, nodes=[1, 2, 3, 4, 1]), *nodes]
+    for obj in elements:
+        obj["timestamp"] = "2026-10-01T00:00:00Z"
+    if case == "missing_node":
+        elements.pop()
+    if case == "newer_node":
+        nodes[-1]["timestamp"] = "2026-11-28T00:00:00Z"
+
+    def proof(url, dest, **kwargs):
+        assert url.endswith("/relation/1024507/full.json")
+        dest.write_text(json.dumps({"elements": elements}))
+    monkeypatch.setattr(pbf, "_download", proof)
+    args = (osmnx, source, AOI, {**TAGS, "foot": ["yes"]})
+    if case != "outside":
+        with pytest.raises(pbf.PbfAcquisitionError, match="Incomplete PBF relation 1024507"):
+            pbf.features_from_pbf(*args, snapshot_timestamp=cutoff)
+    else:
+        actual = pbf.features_from_pbf(*args, snapshot_timestamp=cutoff)
+        clean = pbf.features_from_pbf(osmnx, write_pbf(tmp_path, name="clean"), AOI, TAGS)
+        assert actual.index.equals(clean.index)
+        assert actual.geometry.geom_equals(clean.geometry).all()
+        assert actual.attrs[pbf.PROVENANCE_KEY]["outside_relation_ids"] == [1024507]
+
+
+@pytest.mark.parametrize("problem", [None, "remark", "stale", "busy"])
+def test_direct_overpass_checks_partial_responses_and_replication_cutoff(monkeypatch, problem):
+    import overpass_acquisition as overpass
+
+    stamp = isoformat_utc() if problem != "stale" else "2025-01-01T00:00:00Z"
+    payload = {"osm3s": {"timestamp_osm_base": stamp},
+               "elements": [{"type": "node", "id": 10, "lon": 0, "lat": 0, "tags": {"kerb": "raised"}}]}
+    if problem == "remark":
+        payload["remark"] = "runtime error: Query timed out"
+    class Response:
+        status_code = 429 if problem == "busy" else 200
+        raw = SimpleNamespace(tell=lambda: 109)
+        def json(self): return payload
+        def raise_for_status(self): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+
+    calls = []
+    def request(method, url, **kwargs):
+        calls.append(url)
+        assert url.endswith("/interpreter")
+        query = kwargs["params"]["data"]
+        assert query.count("(._;>;);") == 1
+        assert 'nwr["kerb"~"^(raised|flush)$"]' in query
+        return Response()
+    monkeypatch.setattr(overpass.requests, "request", request)
+    args = (osmnx, box(-.01, -.01, .01, .01), {"kerb": ["raised", "flush"]})
+    if problem:
+        with pytest.raises(OverpassAcquisitionError):
+            features_from_polygon_with_failover(*args, endpoints=["https://example.org/api"])
+    else:
+        result = features_from_polygon_with_failover(*args, endpoints=["https://example.org/api"])
+        assert list(result.index) == [("node", 10)]
+        assert result.attrs[pbf.PROVENANCE_KEY]["response_body_bytes"] == 109
+        assert result.attrs[pbf.PROVENANCE_KEY]["snapshot_timestamp"] == stamp
+    assert len(calls) == 1

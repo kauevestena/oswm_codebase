@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import tempfile
 import time
@@ -225,7 +226,39 @@ def _matches(tags, query):
     )
 
 
-def _write_spatial_subset(source, destination, polygon, tags, excluded_tags):
+def _complete_relation_bounds(document, identifier, version, members, cutoff):
+    """Prove an envelope at the extract cutoff from an OSM API /full response.
+
+    Only flat way-member relations are supported. Every way and coordinate must
+    exist, and the current versions must already have existed at the cutoff.
+    """
+    elements = {(obj["type"], obj["id"]): obj for obj in document["elements"]}
+    relation = elements["relation", identifier]
+    actual = [(m["type"], m["ref"], m["role"]) for m in relation["members"]]
+    if not version or relation["version"] != version or actual != members or not members:
+        raise PbfAcquisitionError(f"Relation {identifier} membership/version mismatch")
+    if any(kind != "way" for kind, _, _ in members):
+        raise PbfAcquisitionError(f"Unsupported members in incomplete PBF relation {identifier}")
+    for obj in elements.values():
+        timestamp = parse_timestamp(obj.get("timestamp"))
+        if not timestamp or timestamp > cutoff or obj.get("visible") is False:
+            raise PbfAcquisitionError(f"Cannot verify relation {identifier} at the PBF cutoff")
+    coords = []
+    for _, ref, _ in members:
+        nodes = elements["way", ref]["nodes"]
+        if len(nodes) < 2:
+            raise PbfAcquisitionError(f"Incomplete reference way {ref} in relation {identifier}")
+        for node_id in nodes:
+            node = elements["node", node_id]
+            lon, lat = node["lon"], node["lat"]
+            if not (math.isfinite(lon) and -180 <= lon <= 180 and -90 <= lat <= 90):
+                raise PbfAcquisitionError(f"Invalid reference node {node_id} in relation {identifier}")
+            coords.append((lon, lat))
+    xs, ys = zip(*coords)
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _write_spatial_subset(source, destination, polygon, tags, excluded_tags, *, snapshot_timestamp=None):
     """Bound memory before OSMnx loads XML, retaining complete intersecting objects.
 
     Envelopes deliberately over-select: crossing ways and enclosing polygons
@@ -253,6 +286,8 @@ def _write_spatial_subset(source, destination, polygon, tags, excluded_tags):
         return _matches(item.tags, tags) and not _matches(item.tags, excluded_tags)
 
     ways, relations, relation_bounds = {}, {}, {}
+    omitted = []
+    proof_bytes = 0
     processor = osmium.FileProcessor(source).with_locations()
     with osmium.BackReferenceWriter(destination, ref_src=source, remove_tags=False, relation_depth=5) as writer:
         for item in processor:
@@ -272,6 +307,7 @@ def _write_spatial_subset(source, destination, polygon, tags, excluded_tags):
                     writer.add(item)
             elif item.is_relation():
                 members = []
+                missing_way = None
                 for member in item.members:
                     if member.type == "n":
                         try:
@@ -281,9 +317,34 @@ def _write_spatial_subset(source, destination, polygon, tags, excluded_tags):
                         if not valid:
                             raise PbfAcquisitionError(f"Incomplete PBF relation {item.id}")
                     elif member.type == "w" and member.ref not in ways:
-                        raise PbfAcquisitionError(f"Incomplete PBF relation {item.id}")
+                        missing_way = member.ref
                     else:
                         members.append((member.type, member.ref))
+                if missing_way is not None:
+                    reason = f"Incomplete PBF relation {item.id} (missing way {missing_way})"
+                    if snapshot_timestamp is None or len(omitted) >= 16 or any(m.type != "w" for m in item.members):
+                        raise PbfAcquisitionError(reason)
+                    # Regional extracts can truncate distant parks carrying foot=yes.
+                    # A partial envelope cannot rule out a crossing or enclosing ring.
+                    proof = destination.parent / "relation-full.json"
+                    try:
+                        _download(f"https://api.openstreetmap.org/api/0.6/relation/{item.id}/full.json",
+                                  proof, max_bytes=min(8 * 1024**2, 32 * 1024**2 - proof_bytes),
+                                  deadline_seconds=60)
+                        proof_bytes += proof.stat().st_size
+                        bounds = _complete_relation_bounds(
+                            json.loads(proof.read_bytes()), item.id, item.version,
+                            [("way", m.ref, m.role) for m in item.members], snapshot_timestamp,
+                        )
+                    except (OSError, ValueError, KeyError, RuntimeError, TypeError) as exc:
+                        raise PbfAcquisitionError(f"{reason}: full geometry unverified: {exc}") from exc
+                    if intersects(bounds) or bounds[2] - bounds[0] >= 180:
+                        raise PbfAcquisitionError(f"{reason}: verified envelope may intersect AOI")
+                    omitted.append(item.id)
+                    LOGGER.warning("%s; verified complete envelope %s outside AOI", reason, bounds)
+                    # Do not register this as a usable dependency. A parent referring
+                    # to it must still fail rather than receive an incomplete member.
+                    continue
                 relations[item.id] = members
 
         def relation_envelope(identifier, ancestors=frozenset()):
@@ -303,11 +364,12 @@ def _write_spatial_subset(source, destination, polygon, tags, excluded_tags):
         for identifier in relations:
             relation_envelope(identifier)
         for item in osmium.FileProcessor(source, entities=osmium.osm.RELATION):
-            if is_candidate(item) and intersects(relation_bounds[item.id]):
+            if item.id in relation_bounds and is_candidate(item) and intersects(relation_bounds[item.id]):
                 writer.add(item)
+    return {"outside_relation_ids": omitted, "relation_proof_payload_bytes": proof_bytes}
 
 
-def features_from_pbf(osmnx, path, polygon, tags, *, temporary_dir=None, excluded_tags=None):
+def features_from_pbf(osmnx, path, polygon, tags, *, temporary_dir=None, excluded_tags=None, snapshot_timestamp=None):
     """Filter tags, retain full ways/relations, then let OSMnx filter the AOI.
 
     Filtering by node coordinates first would lose crossing ways and polygons
@@ -337,10 +399,12 @@ def features_from_pbf(osmnx, path, polygon, tags, *, temporary_dir=None, exclude
         del writer
         if not count:
             raise PbfAcquisitionError("No matching features in PBF")
-        _write_spatial_subset(selected, xml, polygon, tags, excluded_tags)
+        audit = _write_spatial_subset(selected, xml, polygon, tags, excluded_tags,
+                                      snapshot_timestamp=snapshot_timestamp)
         features = osmnx.features_from_xml(xml, polygon=polygon, tags=tags)
         if features.empty or features.geometry.isna().any() or features.geometry.is_empty.any():
             raise PbfAcquisitionError("PBF produced empty or incomplete feature geometry")
+        features.attrs[PROVENANCE_KEY] = audit
         return features
 
 
@@ -356,6 +420,7 @@ def features_from_polygon_pbf(
         boundary_loader=lambda url: _cached_json(url, cache_dir),
     )
     LOGGER.warning("Overpass unavailable; using Geofabrik PBF region %s", identifier)
+    started = time.monotonic()
     path, timestamp, checksum, cache_hit = _cached_snapshot(
         url, cache_dir, max_download_bytes=max_download_bytes,
         max_age_hours=max_age_hours, minimum_timestamp=minimum_timestamp,
@@ -363,12 +428,15 @@ def features_from_polygon_pbf(
     parse_start = time.monotonic()
     LOGGER.warning("Parsing PBF: region=%s snapshot=%s cache_hit=%s", identifier, isoformat_utc(timestamp), cache_hit)
     features = features_from_pbf(
-        osmnx, path, polygon, tags, temporary_dir=cache_dir, excluded_tags=excluded_tags,
+        osmnx, path, polygon, tags, temporary_dir=cache_dir, excluded_tags=excluded_tags, snapshot_timestamp=timestamp,
     )
     parse_seconds = round(time.monotonic() - parse_start, 3)
     LOGGER.warning("PBF parsing complete: %d features in %.3f s", len(features), parse_seconds)
     features.attrs[PROVENANCE_KEY] = {
+        **features.attrs.get(PROVENANCE_KEY, {}),
         "provider": "geofabrik_pbf",
+        "pbf_transfer_bytes": 0 if cache_hit else path.stat().st_size,
+        "pbf_elapsed_seconds": round(time.monotonic() - started, 3),
         "region": identifier,
         "source_url": url,
         "snapshot_timestamp": isoformat_utc(timestamp),

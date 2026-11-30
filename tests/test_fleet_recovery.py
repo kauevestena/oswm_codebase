@@ -125,7 +125,7 @@ class CompletenessDownloadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             class Roads:
-                attrs = {}
+                attrs = {"oswm_acquisition": {}}
                 geometry = SimpleNamespace(geom_type=SimpleNamespace(isin=lambda values: [True]))
                 def __getitem__(self, key): return self
                 def copy(self): return self
@@ -133,15 +133,14 @@ class CompletenessDownloadTests(unittest.TestCase):
                 def to_parquet(self, path): Path(path).write_text('roads')
                 def __len__(self): return 1
             ox = SimpleNamespace(settings=SimpleNamespace(overpass_url='original'))
-            def fetch(polygon, tags):
-                calls.append((ox.settings.overpass_url, polygon, tags))
-                if ox.settings.overpass_url == 'primary':
+            def fetch(provider, endpoint, polygon, tags, *args):
+                calls.append((endpoint, polygon, tags))
+                if endpoint == 'primary':
                     raise TimeoutError('September 20 connection timeout')
                 return Roads()
-            ox.features_from_polygon = fetch
             loader, cache = self.loader(root, ox)
             bounds = (-77.2, -12.52, -76.62, -11.57)
-            with patch.dict(sys.modules, osmnx=ox):
+            with patch("overpass_acquisition._fetch_current", fetch), patch.dict(sys.modules, osmnx=ox):
                 loader(bounds, silent=True)
                 self.assertEqual(loader(bounds, silent=True), 'cached')
             self.assertEqual([c[0] for c in calls], ['primary', 'primary', 'backup'])
@@ -154,12 +153,11 @@ class CompletenessDownloadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             calls = []
             ox = SimpleNamespace(settings=SimpleNamespace(overpass_url='original'))
-            def fetch(*args):
-                calls.append(ox.settings.overpass_url)
+            def fetch(provider, endpoint, *args):
+                calls.append(endpoint)
                 raise TimeoutError('offline')
-            ox.features_from_polygon = fetch
             loader, cache = self.loader(Path(directory), ox)
-            with patch.dict(sys.modules, osmnx=ox), self.assertRaises(OverpassAcquisitionError):
+            with patch("overpass_acquisition._fetch_current", fetch), patch.dict(sys.modules, osmnx=ox), self.assertRaises(OverpassAcquisitionError):
                 loader((-77.2, -12.52, -76.62, -11.57), silent=True)
             self.assertEqual(calls, ['primary', 'primary', 'backup', 'backup'])
             self.assertFalse(cache.exists())

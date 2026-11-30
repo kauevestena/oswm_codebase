@@ -14,6 +14,11 @@ def same_snapshot(candidate, path):
         return False
     try:
         previous = gpd.read_parquet(path)
+        # save_geoparquet drops all-null columns and stores empty layers as a
+        # geometry-only frame. Compare the same representation on both sides.
+        if candidate.empty and previous.empty:
+            return True
+        candidate = candidate.dropna(axis="columns", how="all")
         if candidate.crs != previous.crs or set(candidate.columns) != set(previous.columns):
             return False
 
@@ -99,7 +104,7 @@ def main():
             "OVERPASS_ENDPOINTS",
             (
                 "https://overpass-api.de/api",
-                "https://overpass.kumi.systems/api",
+                "https://overpass.private.coffee/api",
             ),
         ),
         attempts_per_endpoint=globals().get("OVERPASS_ATTEMPTS_PER_ENDPOINT", 2),

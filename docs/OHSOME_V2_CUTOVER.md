@@ -50,3 +50,38 @@ the archived timeline. Test historical backfill with a real key before calling
 it production-verified. Merging the core's main branch changes thin-node
 scheduled builds: do not merge before canary acceptance. Keep current provider
 failure distinct from a successful check that found no changes.
+
+## Isolated Sulbiate acquisition experiment
+
+The November 28 [failed PR #70 canary](https://github.com/kauevestena/oswm_codebase/actions/runs/46171163106/job/141059673497)
+spent its two 45-second provider slices, transferred 596,380,304 PBF bytes in
+44.32 s and failed roughly 241 s into parsing. It produced no validated layers.
+The logs did not record whether either interpreter received the original query.
+With the pinned node, the OSMnx query text is 932,071 bytes: it repeats the
+municipal polygon for each element type and tag value. The OSMnx status-error
+pause (60 s) and overload pause (55 s) can each consume an entire provider slice.
+
+The branch submits the tag union to the interpreter directly. For small AOIs
+it uses a bounding rectangle and applies OSMnx's exact polygon and tag filter
+locally. The equivalent Sulbiate request text is 640 bytes, before HTTP encoding.
+Logs distinguish endpoint errors, interpreter remarks, timeouts and completed
+response-body bytes. Busy providers yield to the next provider. Raw layers
+carry a replication cutoff and incomplete responses with a remark are rejected.
+
+[Relation 1024507](https://www.openstreetmap.org/relation/1024507) is a
+national park boundary in France with `foot=yes`. The regional selector must
+consider it. A missing member makes the envelope of the remaining ways unsafe
+for rejecting a relation. For a flat way-member relation the fallback can now
+fetch one bounded OSM API `/full.json`. It checks the relation version, full
+ordered member list, all way-node references and the timestamps of every
+returned element against the PBF cutoff. Only a complete disjoint envelope
+permits omission. An overlapping or uncertain envelope, unsupported member,
+post-cutoff edit, unavailable proof or exhausted proof budget stops acquisition.
+Proofs are limited to 16 relations, 8 MiB per response and 32 MiB total
+(decoded payloads). Independently matching local ways and nodes remain eligible.
+The acquisition report lists omitted IDs and proof payload bytes.
+
+The read-only PR canary uses the November 28 node checkout, reports per-layer
+identity and geometry differences against its archived raw files, checks the
+archived tile observations, and validates generated products in a disposable
+workspace. A difference between dated snapshots requires interpretation.

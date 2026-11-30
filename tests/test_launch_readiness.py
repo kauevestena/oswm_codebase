@@ -216,17 +216,18 @@ def test_boundary_lookup_rejects_non_polygon_relation():
         )
 
 
-def test_overpass_failover_is_bounded_and_restores_settings():
+def test_overpass_failover_is_bounded_and_restores_settings(monkeypatch):
     calls = []
     fake = SimpleNamespace(settings=SimpleNamespace(overpass_url="original"))
 
-    def fetch(_polygon, _tags):
-        calls.append(fake.settings.overpass_url)
-        if fake.settings.overpass_url == "one":
+    live = SimpleNamespace(attrs={"oswm_acquisition": {}})
+    def fetch(provider, endpoint, *args):
+        calls.append(endpoint)
+        if endpoint == "one":
             raise RuntimeError("provider unavailable")
-        return "features"
+        return live
 
-    fake.features_from_polygon = fetch
+    monkeypatch.setattr("overpass_acquisition._fetch_current", fetch)
     result = features_from_polygon_with_failover(
         fake,
         object(),
@@ -236,7 +237,7 @@ def test_overpass_failover_is_bounded_and_restores_settings():
         backoff_seconds=0,
         sleep=lambda _: None,
     )
-    assert result == "features"
+    assert result is live
     assert calls == ["one", "one", "two"]
     assert fake.settings.overpass_url == "original"
 
