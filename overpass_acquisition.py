@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import math
@@ -96,19 +97,25 @@ def _fetch_current(osmnx, endpoint, polygon, tags, seconds, metrics, minimum_tim
         for query in _queries(polygon, tags, timeout):
             url = endpoint + "/interpreter"
             params = {"data": query}
-            headers = {"User-Agent": "OpenSidewalkMap/1.0 (github.com/kauevestena/oswm_codebase)"}
+            headers = {"Accept-Encoding": "gzip", "User-Agent": "OpenSidewalkMap/1.0 (github.com/kauevestena/oswm_codebase)"}
             # Prefer a compact GET; retain POST for large subdivided polygons.
             get = len(requests.Request("GET", url, params=params).prepare().url) <= 7500
             with requests.request("GET" if get else "POST", url,
                                   params=params if get else None, data=None if get else params,
-                                  headers=headers, timeout=(min(10, seconds), seconds)) as response:
-                metrics["response_body_bytes"] += response.raw.tell()
+                                  headers=headers, stream=True, timeout=(min(10, seconds), seconds)) as response:
+                body = response.raw.read()  # urllib3 stream, before content decoding
+                metrics["response_body_bytes"] += len(body)
                 LOGGER.warning("Overpass %s HTTP %s, %d response bytes",
-                               endpoint, response.status_code, response.raw.tell())
+                               endpoint, response.status_code, len(body))
                 if response.status_code in {429, 502, 503, 504}:
                     raise _EndpointUnavailable(f"HTTP {response.status_code}")
                 response.raise_for_status()
-                payload = response.json()
+                encoding = response.headers.get("Content-Encoding", "identity").lower()
+                if encoding == "gzip":
+                    body = gzip.decompress(body)
+                elif encoding != "identity":
+                    raise _EndpointUnavailable(f"Unsupported response encoding {encoding}")
+                payload = json.loads(body)
             if payload.get("remark"):
                 raise _EndpointUnavailable(str(payload["remark"]))
             cutoff = parse_timestamp(payload.get("osm3s", {}).get("timestamp_osm_base"))

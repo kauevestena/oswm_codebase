@@ -513,9 +513,12 @@ def test_direct_overpass_checks_partial_responses_and_replication_cutoff(monkeyp
                "elements": [{"type": "node", "id": 10, "lon": 0, "lat": 0, "tags": {"kerb": "raised"}}]}
     if problem == "remark":
         payload["remark"] = "runtime error: Query timed out"
+    import gzip
+    encoded = gzip.compress(json.dumps(payload).encode())
     class Response:
+        headers = {"Content-Encoding": "gzip"}
         status_code = 429 if problem == "busy" else 200
-        raw = SimpleNamespace(tell=lambda: 109)
+        raw = SimpleNamespace(read=lambda: encoded)
         def json(self): return payload
         def raise_for_status(self): pass
         def __enter__(self): return self
@@ -537,6 +540,6 @@ def test_direct_overpass_checks_partial_responses_and_replication_cutoff(monkeyp
     else:
         result = features_from_polygon_with_failover(*args, endpoints=["https://example.org/api"])
         assert list(result.index) == [("node", 10)]
-        assert result.attrs[pbf.PROVENANCE_KEY]["response_body_bytes"] == 109
+        assert result.attrs[pbf.PROVENANCE_KEY]["response_body_bytes"] == len(encoded)
         assert result.attrs[pbf.PROVENANCE_KEY]["snapshot_timestamp"] == stamp
     assert len(calls) == 1
