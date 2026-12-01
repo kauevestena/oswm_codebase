@@ -1,0 +1,35 @@
+name: Replay November 28 Sulbiate PBF acquisition
+on:
+  push:
+    branches: [experiment/sulbiate-replay-20261201]
+permissions:
+  contents: read
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: opensidewalkmap/sulbiate
+          ref: 46501540c7f4392daf1b9115f7b10792dc240346
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: oswm_codebase
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: oswm_codebase/requirements.txt
+      - run: python -m pip install -r oswm_codebase/requirements.txt
+      - name: Fetch and verify the original canary input
+        run: |
+          curl --fail --location --retry 1 --max-time 600 \
+            https://download.geofabrik.de/europe/italy/nord-ovest/nord-ovest-261127.osm.pbf \
+            -o /tmp/oswm-sulbiate-261127.osm.pbf \
+            -w 'Original PBF transfer: %{size_download} bytes in %{time_total} seconds\n'
+          echo '99d60bfa2ef553ab3fd4910228b1fd23d10eff7ffa6f643dda0d1f090322f452  /tmp/oswm-sulbiate-261127.osm.pbf' | sha256sum -c -
+      - name: Replay acquisition and compare layer identities and geometries
+        run: python -u oswm_codebase/benchmarks/replay_sulbiate_pbf.py
