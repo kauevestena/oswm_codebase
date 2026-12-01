@@ -46,7 +46,7 @@ NOMINATIM_BACKOFF_SECONDS = 2
 
 OVERPASS_ENDPOINTS = (
     "https://overpass-api.de/api",
-    "https://overpass.kumi.systems/api",
+    "https://overpass.private.coffee/api",
 )
 OVERPASS_ATTEMPTS_PER_ENDPOINT = 2
 OVERPASS_BACKOFF_SECONDS = 5
