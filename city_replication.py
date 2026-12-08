@@ -27,6 +27,7 @@ CHECKPOINT = Path("data/replication/city.osm.pbf")
 POLYGON = Path("data/boundaries/polygon.geojson")
 FEATURE_KEYS = {"barrier", "crossing", "foot", "footway", "highway", "kerb", "sidewalk"}
 MAX_DIFF_KIB = 64 * 1024
+IN_MEMORY_INDEX_MAX_PBF_BYTES = 32 * 1024 * 1024
 MAX_SEQUENCES = 14
 
 
@@ -143,7 +144,7 @@ def member_sets(source):
     return trees
 
 
-def select_crop_objects(source, bounds, keep_support_nodes, location_store):
+def select_crop_objects(source, bounds, keep_support_nodes, index_type):
     selected = osmium.IdTracker()
     relation_members = member_sets(source)
     member_way_ids = set(chain.from_iterable(ways for _, ways, _ in relation_members.values()))
@@ -151,7 +152,7 @@ def select_crop_objects(source, bounds, keep_support_nodes, location_store):
     unknown_ways = 0
     processor = osmium.FileProcessor(
         source, entities=osmium.osm.NODE | osmium.osm.WAY
-    ).with_locations(f"sparse_file_array,{location_store}")
+    ).with_locations(index_type)
     for item in processor:
         if item.is_node():
             x, y = item.lon, item.lat
@@ -195,10 +196,14 @@ def select_crop_objects(source, bounds, keep_support_nodes, location_store):
 def crop_snapshot(source, destination, bounds, *, keep_support_nodes=True):
     """Keep whole intersecting way envelopes, relations, and their raw references."""
     state = source_state(source)
-    with TemporaryDirectory(dir=destination.parent, prefix=".oswm-locations-") as temporary:
-        selected, unknown_ways = select_crop_objects(
-            source, bounds, keep_support_nodes, Path(temporary) / "nodes.idx",
-        )
+    if source.stat().st_size <= IN_MEMORY_INDEX_MAX_PBF_BYTES:
+        selected, unknown_ways = select_crop_objects(source, bounds, keep_support_nodes, "flex_mem")
+    else:
+        with TemporaryDirectory(dir=destination.parent, prefix=".oswm-locations-") as temporary:
+            location_store = Path(temporary) / "nodes.idx"
+            selected, unknown_ways = select_crop_objects(
+                source, bounds, keep_support_nodes, f"sparse_mmap_array,{location_store}",
+            )
     selected.complete_backward_references(source, relation_depth=0)
     header = osmium.io.Header()
     header.set("generator", "oswm-city-replication")

@@ -40,7 +40,7 @@ parity fails. A mismatch still exits with code 1 and is reported even after
 reseeding. Exit code 2 means the audit could not finish, for example because a
 diff was missing or the input coverage disagreed with the checkpoint.
 Keep the regional files in temporary storage for the audit. The node-location
-index is disk-backed and temporary. Run the audit on a disk-backed filesystem
+index for large extracts is disk-backed and temporary. Run the audit on a disk-backed filesystem
 with space for that index. The file that
 belongs in the node's data directory is the city checkpoint. The CLI uses
 Unix file locking when advancing a checkpoint.

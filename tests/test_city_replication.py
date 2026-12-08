@@ -8,6 +8,7 @@ from osmium.replication import OsmosisState, ReplicationServer
 import pytest
 from shapely.geometry import box
 
+import city_replication
 from city_replication import ReplicationError, audit, buffered_bounds, source_state, write_seed
 from time_utils import isoformat_utc
 
@@ -97,7 +98,10 @@ def test_node_only_edit_can_pull_an_unknown_way_into_the_city(tmp_path, reseed):
     assert source_state(checkpoint).sequence == (11 if reseed else 10)
 
 
-def test_segment_crossing_without_an_interior_vertex_and_relation_members_are_kept(tmp_path):
+@pytest.mark.parametrize("disk_index", [False, True])
+def test_segment_crossing_and_relation_members_are_kept(tmp_path, monkeypatch, disk_index):
+    if disk_index:
+        monkeypatch.setattr(city_replication, "IN_MEMORY_INDEX_MAX_PBF_BYTES", 0)
     ring = (
         '<relation id="30" version="1">'
         '<member type="way" ref="21" role="outer"/><member type="way" ref="22" role="outer"/>'
