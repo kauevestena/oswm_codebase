@@ -202,7 +202,7 @@ def crop_snapshot(source, destination, bounds, *, keep_support_nodes=True):
         with TemporaryDirectory(dir=destination.parent, prefix=".oswm-locations-") as temporary:
             location_store = Path(temporary) / "nodes.idx"
             selected, unknown_ways = select_crop_objects(
-                source, bounds, keep_support_nodes, f"sparse_mmap_array,{location_store}",
+                source, bounds, keep_support_nodes, f"sparse_file_array,{location_store}",
             )
     selected.complete_backward_references(source, relation_depth=0)
     header = osmium.io.Header()
