@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import nullcontext
 from itertools import chain
 import fcntl
 import json
 import math
 import os
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
@@ -25,6 +27,8 @@ from time_utils import isoformat_utc
 
 CHECKPOINT = Path("data/replication/city.osm.pbf")
 POLYGON = Path("data/boundaries/polygon.geojson")
+DEFAULT_BUFFER_METRES = 1000
+DEFAULT_SETUP_MAX_BUFFER_METRES = 8000
 FEATURE_KEYS = {"barrier", "crossing", "foot", "footway", "highway", "kerb", "sidewalk"}
 MAX_DIFF_KIB = 64 * 1024
 IN_MEMORY_INDEX_MAX_PBF_BYTES = 32 * 1024 * 1024
@@ -346,13 +350,65 @@ def audit(seed, reference, polygon, metres, *, advance=False, reseed_on_mismatch
     return report
 
 
+def setup_checkpoint(source, references, checkpoint, polygon, metres=DEFAULT_BUFFER_METRES,
+                     max_metres=DEFAULT_SETUP_MAX_BUFFER_METRES, *, server=None):
+    """Install a new checkpoint after all consecutive audits pass at one buffer size."""
+    if checkpoint.exists():
+        raise ReplicationError("Setup requires a new checkpoint path")
+    if not DEFAULT_BUFFER_METRES <= metres <= max_metres or not math.isfinite(max_metres):
+        raise ReplicationError("Setup requires a buffer of at least 1000 m and a finite maximum at least as large")
+    if not references:
+        raise ReplicationError("Setup needs at least one independent daily reference")
+
+    baseline = source_state(source, require_regional=True)
+    previous = baseline
+    for reference in references:
+        target = source_state(reference, require_regional=True)
+        if (target.url.rstrip("/") != baseline.url.rstrip("/")
+                or target.sequence != previous.sequence + 1
+                or target.timestamp <= previous.timestamp):
+            raise ReplicationError("Setup requires consecutive, newer references from the baseline feed")
+        previous = target
+
+    report = {"selected_buffer_metres": None, "attempts": []}
+    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    connection = ReplicationServer(baseline.url) if server is None else nullcontext(server)
+    with TemporaryDirectory(dir=checkpoint.parent, prefix=".city-setup-") as temporary, connection as feed:
+        if server is None:
+            feed.set_request_parameter("timeout", 30)
+        staged = Path(temporary) / "city.osm.pbf"
+        while True:
+            print(f"Testing a {metres:g} m city buffer", file=sys.stderr, flush=True)
+            write_seed(source, staged, buffered_bounds(polygon, metres))
+            attempt = {"buffer_metres": metres, "audits": []}
+            report["attempts"].append(attempt)
+            for reference in references:
+                result = audit(staged, reference, polygon, metres, advance=True, server=feed)
+                attempt["audits"].append(result)
+                if result["checkpoint_action"] != "advanced":
+                    break
+            else:
+                os.link(staged, checkpoint)
+                report.update(selected_buffer_metres=metres, sequence=previous.sequence,
+                              checkpoint_bytes=staged.stat().st_size)
+                return report
+            if metres == max_metres:
+                return report
+            staged.unlink()
+            metres = min(metres * 2, max_metres)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("seed", "audit"))
+    parser.add_argument("command", choices=("setup", "seed", "audit"))
     parser.add_argument("regional_snapshot", type=Path, help="Full dated Geofabrik input PBF")
     parser.add_argument("--polygon", type=Path, default=POLYGON)
     parser.add_argument("--checkpoint", type=Path, default=CHECKPOINT)
-    parser.add_argument("--buffer-metres", type=float, default=1000)
+    parser.add_argument("--buffer-metres", type=float, default=DEFAULT_BUFFER_METRES)
+    parser.add_argument("--reference", type=Path, action="append", default=[],
+                        help="Independent daily reference for setup, repeat in sequence order")
+    parser.add_argument("--max-buffer-metres", type=float,
+                        help="Maximum buffer to try in setup (default: 8000 m)")
     parser.add_argument("--advance", action="store_true", help="Replace seed after both audit comparisons pass")
     parser.add_argument("--reseed-on-mismatch", action="store_true",
                         help="With --advance, rebuild from the reference when parity fails")
@@ -360,6 +416,16 @@ def main():
 
     try:
         polygon = load_polygon(args.polygon)
+        if args.command == "setup":
+            if args.advance or args.reseed_on_mismatch:
+                raise ReplicationError("Setup advances its staged checkpoint after each successful audit")
+            maximum = args.max_buffer_metres if args.max_buffer_metres is not None else DEFAULT_SETUP_MAX_BUFFER_METRES
+            report = setup_checkpoint(args.regional_snapshot, args.reference, args.checkpoint,
+                                      polygon, args.buffer_metres, maximum)
+            print(json.dumps(report, indent=2))
+            return 0 if report["selected_buffer_metres"] is not None else 1
+        if args.reference or args.max_buffer_metres is not None:
+            raise ReplicationError("--reference and --max-buffer-metres are setup options")
         if args.command == "seed":
             if args.advance or args.reseed_on_mismatch or args.checkpoint.exists():
                 raise ReplicationError("Seed requires a new checkpoint path")

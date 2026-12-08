@@ -9,13 +9,12 @@ import pytest
 from shapely.geometry import box
 
 import city_replication
-from city_replication import ReplicationError, audit, buffered_bounds, source_state, write_seed
+from city_replication import ReplicationError, audit, buffered_bounds, setup_checkpoint, source_state, write_seed
 from time_utils import isoformat_utc
 
 
 FEED = "https://download.geofabrik.de/test/updates"
 START = datetime(2026, 12, 6, tzinfo=timezone.utc)
-END = START + timedelta(days=1)
 CITY = box(0, 0, .01, .01)
 
 
@@ -36,7 +35,7 @@ def snapshot(tmp_path, sequence, objects):
     header = osmium.io.Header()
     header.set("osmosis_replication_base_url", FEED)
     header.set("osmosis_replication_sequence_number", str(sequence))
-    header.set("osmosis_replication_timestamp", isoformat_utc(START if sequence == 10 else END))
+    header.set("osmosis_replication_timestamp", isoformat_utc(START + timedelta(days=sequence - 10)))
     with osmium.SimpleWriter(str(pbf), header=header) as writer:
         for item in osmium.FileProcessor(xml):
             writer.add(item)
@@ -46,17 +45,17 @@ def snapshot(tmp_path, sequence, objects):
 class RecordedDiff(ReplicationServer):
     def __init__(self, changes, *, missing=False):
         super().__init__(FEED)
-        self.payload = gzip.compress(f'<osmChange version="0.6">{changes}</osmChange>'.encode())
+        self.changes = {11: changes} if isinstance(changes, str) else changes
         self.missing = missing
 
     def get_state_info(self, seq=None, retries=2):
-        return OsmosisState(11, END)
+        sequence = max(self.changes) if seq is None else seq
+        return OsmosisState(sequence, START + timedelta(days=sequence - 10))
 
     def get_diff_block(self, seq):
         if self.missing:
             raise OSError("Missing test diff")
-        assert seq == 11
-        return self.payload
+        return gzip.compress(f'<osmChange version="0.6">{self.changes[seq]}</osmChange>'.encode())
 
 
 @pytest.mark.parametrize(("metres", "matches"), [(0, False), (250, True)])
@@ -131,3 +130,44 @@ def test_missing_diff_and_changed_extent_do_not_replace_a_checkpoint(tmp_path):
         with pytest.raises(ReplicationError, match="Could not retrieve"):
             audit(checkpoint, reference, CITY, 0, advance=True, server=server)
     assert checkpoint.read_bytes() == original
+
+
+@pytest.mark.parametrize(("maximum", "attempted", "selected"), [
+    (8000, [1000, 2000], 2000),
+    (1500, [1000, 1500], None),
+])
+def test_setup_retries_from_the_baseline_after_a_later_mismatch(tmp_path, maximum, attempted, selected):
+    baseline = [node(1, .001), node(2, .002), node(3, .025), node(4, .026), way(10, (1, 2)), way(20, (3, 4))]
+    first_change = node(1, .0012, version=2)
+    second_change = node(3, .005, version=2)
+    source = snapshot(tmp_path, 10, baseline)
+    first = snapshot(tmp_path, 11, [first_change, *baseline[1:]])
+    second = snapshot(tmp_path, 12, [first_change, baseline[1], second_change, *baseline[3:]])
+    checkpoint = tmp_path / "data/replication/city.osm.pbf"
+    changes = {11: f"<modify>{first_change}</modify>", 12: f"<modify>{second_change}</modify>"}
+    with RecordedDiff(changes) as server:
+        report = setup_checkpoint(source, [first, second], checkpoint, CITY, max_metres=maximum, server=server)
+    assert report["selected_buffer_metres"] == selected
+    assert [attempt["buffer_metres"] for attempt in report["attempts"]] == attempted
+    assert [[audit_result["sequence"] for audit_result in attempt["audits"]]
+            for attempt in report["attempts"]] == [[11, 12], [11, 12]]
+    assert not report["attempts"][0]["audits"][-1]["city"]["matches"]
+    if selected is not None:
+        assert source_state(checkpoint).sequence == 12
+        assert city_replication.checkpoint_matches(checkpoint, buffered_bounds(CITY, selected))
+        original = checkpoint.read_bytes()
+        with pytest.raises(ReplicationError, match="new checkpoint path"):
+            setup_checkpoint(source, [first, second], checkpoint, CITY)
+        assert checkpoint.read_bytes() == original
+    else:
+        assert not checkpoint.exists()
+
+
+def test_setup_rejects_nonconsecutive_references_before_installing(tmp_path):
+    objects = [node(1, .001), node(2, .002), way(10, (1, 2))]
+    source = snapshot(tmp_path, 10, objects)
+    reference = snapshot(tmp_path, 12, objects)
+    checkpoint = tmp_path / "city.osm.pbf"
+    with pytest.raises(ReplicationError, match="consecutive"):
+        setup_checkpoint(source, [reference], checkpoint, CITY)
+    assert not checkpoint.exists()

@@ -23,9 +23,31 @@ need independent coverage validation or another way to discover unknown parent
 objects. A regional baseline and independently dated regional references are
 required for this pilot. The pilot has no dependency on an ohsome key.
 
-## Run a node audit
+## Set up a node checkpoint
 
 From the node checkout with the core at `oswm_codebase/`:
+
+```sh
+python oswm_codebase/city_replication.py setup /tmp/nord-ovest-261206.osm.pbf \
+  --reference /tmp/nord-ovest-261207.osm.pbf > /tmp/city-replication-setup.json
+```
+
+Setup starts with 1,000 m and tries 2,000 m, 4,000 m and 8,000 m as needed.
+Supply additional `--reference` arguments in consecutive sequence order to
+validate more daily updates. On a mismatch, the next trial starts again from
+the original baseline. Setup installs the checkpoint at the last reference's
+sequence once both inventories match for every supplied interval. The JSON
+report records the audits and the selected buffer in `selected_buffer_metres`.
+
+Use `--buffer-metres` to start above 1,000 m and `--max-buffer-metres` to change
+the ceiling. If every trial fails, setup exits with code 1 and leaves the
+checkpoint path empty. Missing diffs and invalid references stop setup with
+code 2.
+
+## Run a node audit
+
+Use the selected buffer from setup for later audits. To test a fixed buffer
+from a regional baseline manually, use `seed` and then `audit`:
 
 ```sh
 python oswm_codebase/city_replication.py seed /tmp/nord-ovest-261206.osm.pbf
