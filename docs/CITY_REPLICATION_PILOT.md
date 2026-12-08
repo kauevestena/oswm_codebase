@@ -1,0 +1,72 @@
+# Buffered city replication pilot
+
+The pilot stores a city-sized OSM snapshot under
+`data/replication/city.osm.pbf` in the node checkout. The PBF header stores the
+Geofabrik feed URL, sequence, timestamp and crop extent together. The seed
+contains support nodes throughout the buffered extent and retains complete
+references for selected ways and pedestrian-related relations. Selection uses
+envelopes, so a way can cross the extent without any vertex inside it. The
+buffer is measured in metres and the seed uses its enclosing rectangle.
+
+The audit applies the same regional diffs a daily run would receive. It then
+compares the resulting inventory with a crop of an independently downloaded
+regional PBF at the exact target sequence. It checks the city study extent and
+the entire buffered checkpoint, reporting missing, extra and changed objects
+and dangling references. Comparison includes OSM identity, versions, timestamps,
+tags, coordinates, node references and relation membership. It excludes
+generated OSWM tiles, routing and completeness products.
+
+A cropped base can miss a way that moves into the city because an outlying node
+was edited. The diff can contain the node with no parent way. A buffer makes
+existing geometry and references available to more edits. Finite buffers still
+need independent coverage validation or another way to discover unknown parent
+objects. A regional baseline and independently dated regional references are
+required for this pilot. The pilot has no dependency on an ohsome key.
+
+## Run a node audit
+
+From the node checkout with the core at `oswm_codebase/`:
+
+```sh
+python oswm_codebase/city_replication.py seed /tmp/nord-ovest-261206.osm.pbf
+python oswm_codebase/city_replication.py audit /tmp/nord-ovest-261207.osm.pbf
+```
+
+Supply `--buffer-metres` on both commands to use a distance other than 1,000 m.
+Use `--polygon` or `--checkpoint` for alternate pilot inputs. Use
+`audit --advance` to advance the checkpoint atomically on exact parity.
+Add `--reseed-on-mismatch` to rebuild it from the independent reference when
+parity fails. A mismatch still exits with code 1 and is reported even after
+reseeding. Exit code 2 means the audit could not finish, for example because a
+diff was missing or the input coverage disagreed with the checkpoint.
+Keep the regional files in temporary storage for the audit. The node-location
+index is disk-backed and temporary. Run the audit on a disk-backed filesystem
+with space for that index. The file that
+belongs in the node's data directory is the city checkpoint. The CLI uses
+Unix file locking when advancing a checkpoint.
+
+## Run the multi-city benchmark
+
+From the core repository, download dated extracts into a scratch directory.
+Use the names `{region}-{YYMMDD}.osm.pbf`. The default suite covers eight study
+windows in Andorra, Liechtenstein, Monaco and Malta. The bounds are test windows.
+They are independent of OSWM node registrations and administrative boundaries.
+
+```sh
+python benchmarks/city_replication.py /tmp/oswm-extracts 261205 261206 261207 \
+  --buffers 0 250 1000 --report /tmp/oswm-city-replication.json
+```
+
+Use `--work-dir` to place the temporary PBFs and index on a disk-backed filesystem
+when the working directory is RAM-backed. The benchmark tests consecutive snapshot pairs and resets a failed candidate
+from the reference before testing the next interval. It reports seed size,
+regional file size, elapsed time and both sets of differences. Use `--cases`
+with a JSON array of `name`, `region` and `bbox` entries to extend the matrix.
+For an actual OSWM node, replace `bbox` with `polygon` and point it to the
+node's GeoJSON relative to the case manifest. A failing city, buffer or
+interval gives a nonzero exit status.
+
+The deterministic PBF fixtures in `tests/test_city_replication.py` exercise
+changed and removed tags, deletions, ways spanning the boundary, multipolygon
+references, and a node-only edit that moves a previously unknown way into the
+city. They also verify that an unavailable diff preserves the previous seed.
