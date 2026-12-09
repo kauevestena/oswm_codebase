@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 from contextlib import nullcontext
 from itertools import chain
 import fcntl
@@ -231,20 +230,27 @@ def crop_snapshot(source, destination, bounds, *, keep_support_nodes=True):
     return {"unlocated_intersecting_ways": unknown_ways}
 
 
+def snapshot_record(item):
+    if item.is_node():
+        geometry = (item.location.x, item.location.y)
+    elif item.is_way():
+        geometry = tuple(node.ref for node in item.nodes)
+    else:
+        geometry = tuple((member.type, member.ref, member.role) for member in item.members)
+    return item.version, item.timestamp, tuple(sorted((tag.k, tag.v) for tag in item.tags)), geometry
+
+
 def snapshot_inventory(path):
-    """Compare OSM identity, version, tags, coordinates and ordered references."""
+    """Collect OSM identity, version, tags, coordinates and ordered references."""
     records, refs = {}, set()
     for item in osmium.FileProcessor(path):
         kind = item.type_str()
-        if item.is_node():
-            geometry = (item.location.x, item.location.y)
-        elif item.is_way():
-            geometry = tuple(node.ref for node in item.nodes)
-            refs.update(("n", node) for node in geometry)
-        else:
-            geometry = tuple((member.type, member.ref, member.role) for member in item.members)
-            refs.update((member_type, ref) for member_type, ref, _ in geometry)
-        records[kind, item.id] = (item.version, item.timestamp, tuple(sorted((tag.k, tag.v) for tag in item.tags)), geometry)
+        record = snapshot_record(item)
+        if item.is_way():
+            refs.update(("n", node) for node in record[-1])
+        elif item.is_relation():
+            refs.update((member_type, ref) for member_type, ref, _ in record[-1])
+        records[kind, item.id] = record
     return records, refs.difference(records)
 
 
@@ -253,21 +259,51 @@ def check_reference(objects, missing, path):
         raise ReplicationError(f"{path} has {len(missing)} missing city references or an empty extent")
 
 
+def missing_references(path, present):
+    missing = set()
+    entities = osmium.osm.WAY | osmium.osm.RELATION
+    for item in osmium.FileProcessor(path, entities=entities):
+        if item.is_way():
+            missing.update(("n", node.ref) for node in item.nodes if node.ref not in present["n"])
+        else:
+            missing.update((member.type, member.ref) for member in item.members
+                           if member.ref not in present[member.type])
+    return missing
+
+
 def compare_snapshots(candidate, reference):
-    actual, missing = snapshot_inventory(candidate)
-    expected, missing_expected = snapshot_inventory(reference)
-    check_reference(expected, missing_expected, reference)
-    differences = {
-        "missing": expected.keys() - actual.keys(),
-        "extra": actual.keys() - expected.keys(),
-        "changed": {key for key in expected.keys() & actual.keys() if expected[key] != actual[key]},
-        "dangling_references": missing,
-    }
+    """Compare the sorted streams and retain IDs for the separate reference check."""
+    actual = {kind: set() for kind in "nwr"}
+    expected = {kind: set() for kind in "nwr"}
+    differences = {kind: {"count": 0, "sample": []} for kind in ("missing", "extra", "changed")}
+    pairs = osmium.zip_processors(osmium.FileProcessor(candidate), osmium.FileProcessor(reference))
+    for left, right in pairs:
+        if left is not None:
+            actual[left.type_str()].add(left.id)
+        if right is not None:
+            expected[right.type_str()].add(right.id)
+        if left is None:
+            difference, key = "missing", (right.type_str(), right.id)
+        elif right is None:
+            difference, key = "extra", (left.type_str(), left.id)
+        elif snapshot_record(left) != snapshot_record(right):
+            difference, key = "changed", (left.type_str(), left.id)
+        else:
+            continue
+        details = differences[difference]
+        details["count"] += 1
+        details["sample"] = sorted([*details["sample"], key])[:8]
+
+    expected_counts = {kind: len(ids) for kind, ids in expected.items() if ids}
+    check_reference(expected_counts, missing_references(reference, expected), reference)
+    del expected
+    missing = missing_references(candidate, actual)
+    differences["dangling_references"] = {"count": len(missing), "sample": sorted(missing)[:8]}
     return {
-        "matches": not any(differences.values()),
-        "expected": dict(Counter(kind for kind, _ in expected)),
-        "actual": dict(Counter(kind for kind, _ in actual)),
-        **{name: {"count": len(ids), "sample": sorted(ids)[:8]} for name, ids in differences.items()},
+        "matches": not any(item["count"] for item in differences.values()),
+        "expected": expected_counts,
+        "actual": {kind: len(ids) for kind, ids in actual.items() if ids},
+        **differences,
     }
 
 

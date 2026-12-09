@@ -189,3 +189,19 @@ def test_history_audits_endpoint_after_replaying_compacted_checkpoints(tmp_path,
     assert [(r["first_diff"], r["last_diff"]) for r in report["checkpoints"]] == [(11, 11), (12, 12)]
     assert report["city"]["matches"] is (outside == .013)
     assert report["buffered"]["matches"] is (outside == .013)
+
+
+def test_streaming_snapshot_comparison_reports_differences_and_typed_references(tmp_path):
+    reference = snapshot(tmp_path, 10, [node(1, .001), node(2, .002), way(1, (1, 2))])
+    candidate = snapshot(tmp_path, 11, [
+        node(1, .0015, version=2), node(3, .003), way(1, (1, 2)), way(2, (1, 3)),
+    ])
+    report = city_replication.compare_snapshots(candidate, reference)
+    assert report["expected"] == {"n": 2, "w": 1}
+    assert report["actual"] == {"n": 2, "w": 2}
+    assert report["missing"] == {"count": 1, "sample": [("n", 2)]}
+    assert report["changed"] == {"count": 1, "sample": [("n", 1)]}
+    assert report["extra"] == {"count": 2, "sample": [("n", 3), ("w", 2)]}
+    assert report["dangling_references"] == {"count": 1, "sample": [("n", 2)]}
+    with pytest.raises(ReplicationError, match="missing city references"):
+        city_replication.compare_snapshots(reference, candidate)
