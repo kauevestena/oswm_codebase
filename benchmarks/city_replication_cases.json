@@ -1,0 +1,10 @@
+[
+  {"name": "Andorra la Vella", "region": "andorra", "bbox": [1.515, 42.494, 1.538, 42.515]},
+  {"name": "Encamp", "region": "andorra", "bbox": [1.569, 42.526, 1.590, 42.547]},
+  {"name": "La Massana", "region": "andorra", "bbox": [1.505, 42.537, 1.527, 42.552]},
+  {"name": "Vaduz", "region": "liechtenstein", "bbox": [9.515, 47.130, 9.535, 47.153]},
+  {"name": "Schaan", "region": "liechtenstein", "bbox": [9.505, 47.157, 9.535, 47.177]},
+  {"name": "Monaco", "region": "monaco", "bbox": [7.418, 43.729, 7.433, 43.744]},
+  {"name": "Valletta", "region": "malta", "bbox": [14.507, 35.893, 14.519, 35.906]},
+  {"name": "Birkirkara", "region": "malta", "bbox": [14.451, 35.888, 14.477, 35.907]}
+]
