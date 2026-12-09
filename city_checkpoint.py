@@ -24,6 +24,10 @@ from time_utils import isoformat_utc
 class RegionalRefreshRequired(ReplicationError):
     """A full regional input is needed before the checkpoint can advance."""
 
+    def __init__(self, reason, minimum_timestamp=None):
+        super().__init__(reason)
+        self.minimum_timestamp = minimum_timestamp
+
 
 def load_refresh_day(path, node_id):
     with path.open(newline="", encoding="utf-8") as source:
@@ -87,7 +91,7 @@ def stage_replay(checkpoint, candidate, target, bounds, server):
 
 def refresh_checkpoint(regional, checkpoint, receipt, folder, bounds, today, minimum, reason):
     if regional is None:
-        raise RegionalRefreshRequired(reason)
+        raise RegionalRefreshRequired(reason, minimum.timestamp if minimum else None)
     incoming = source_state(regional, require_regional=True)
     if (incoming.timestamp.date() > today or incoming.timestamp.date() < today - timedelta(days=3)):
         raise ReplicationError("Regional snapshot must have a recent UTC cutoff")

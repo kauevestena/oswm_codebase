@@ -140,3 +140,30 @@ This command is a checkpoint canary. It checks reference completeness during
 daily advancement, and the quarterly full refresh restores objects that may
 have entered the city without a detectable dependency in the observed diffs.
 The endpoint benchmark remains the independent equality test.
+
+## Test a complete daily publication
+
+A thin node's reusable build call can set `mode: daily`,
+`replication_node: milan` (the node's ID in the index map), and
+`dry_run: true`. The workflow reads the index map's refresh table, builds and
+validates the products, and stages them on the runner for size checks. Dry runs
+skip the generated-product commit, push and Pages dispatch.
+
+For a local dry run from an isolated node checkout with the core at
+`oswm_codebase/`:
+
+```sh
+export OSWM_THIN_NODE=1 OSWM_REPLICATION_NODE=milan
+export OSWM_REPLICATION_SCHEDULE=/path/to/opensidewalkmap/data/regional_refresh.csv
+bash oswm_codebase/runners/daily.sh
+python oswm_codebase/other/auxiliary_scripts/validate_tiles.py
+python oswm_codebase/runtime_validation.py --root .
+python oswm_codebase/node_outputs.py --root . stage daily
+python oswm_codebase/node_outputs.py --root . validate-sizes --max-mib 95
+```
+
+This opt-in mode downloads a full covering regional extract when necessary to
+bootstrap, refresh, or repair a checkpoint. Preserve `data/replication/city.osm.pbf`
+and its adjacent refresh receipt between runs. The node reads both pedestrian
+features and completeness roads from that checkpoint. The daily watcher
+retains previously archived changeset statistics.

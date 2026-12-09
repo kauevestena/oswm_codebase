@@ -3,7 +3,7 @@ from oswm_codebase.functions import *
 from time import sleep, time
 import osmnx as ox
 from overpass_acquisition import features_from_polygon_with_failover
-from pbf_acquisition import PROVENANCE_KEY, pbf_options_from_config
+from pbf_acquisition import PROVENANCE_KEY, features_from_city_checkpoint, pbf_options_from_config
 from time_utils import parse_timestamp
 
 
@@ -34,7 +34,8 @@ def main():
     force_full_fetch = os.environ.get("OSWM_FORCE_FULL_FETCH", "").lower() in {
         "1", "true", "yes", "on"
     }
-    if all_data_exists and since_dt and not force_full_fetch:
+    checkpoint = os.getenv("OSWM_REPLICATION_CHECKPOINT")
+    if not checkpoint and all_data_exists and since_dt and not force_full_fetch:
         print("[getting_data] Existing data found. Attempting incremental update...")
         try:
             import oswm_codebase.incremental_fetch as incremental_fetch
@@ -108,21 +109,25 @@ def main():
     print("downloading all data")
 
     t1 = time()
-    as_gdf = features_from_polygon_with_failover(
-        ox,
-        boundary_polygon,
-        merge_list_of_dictionaries(layer_tags_dict.values()),
-        endpoints=globals().get(
-            "OVERPASS_ENDPOINTS",
-            (
-                "https://overpass-api.de/api",
-                "https://overpass.kumi.systems/api",
+    tags = merge_list_of_dictionaries(layer_tags_dict.values())
+    if checkpoint:
+        as_gdf = features_from_city_checkpoint(ox, checkpoint, boundary_polygon, tags)
+    else:
+        as_gdf = features_from_polygon_with_failover(
+            ox,
+            boundary_polygon,
+            tags,
+            endpoints=globals().get(
+                "OVERPASS_ENDPOINTS",
+                (
+                    "https://overpass-api.de/api",
+                    "https://overpass.kumi.systems/api",
+                ),
             ),
-        ),
-        attempts_per_endpoint=globals().get("OVERPASS_ATTEMPTS_PER_ENDPOINT", 2),
-        backoff_seconds=globals().get("OVERPASS_BACKOFF_SECONDS", 5),
-        pbf_options=pbf_options_from_config(globals(), minimum_timestamp=since_dt),
-    )
+            attempts_per_endpoint=globals().get("OVERPASS_ATTEMPTS_PER_ENDPOINT", 2),
+            backoff_seconds=globals().get("OVERPASS_BACKOFF_SECONDS", 5),
+            pbf_options=pbf_options_from_config(globals(), minimum_timestamp=since_dt),
+        )
     acquisition = as_gdf.attrs.get(PROVENANCE_KEY, {})
     print(f"    took {time()-t1:.2f} seconds, with {len(as_gdf)} features")
 

@@ -237,7 +237,13 @@ def reset_derived(root: Path) -> list[str]:
 
     validate_node_root(root)
     preserved: dict[str, bytes] = {}
-    for relative in PRESERVED_DURING_DERIVED_RESET:
+    preserve_paths = PRESERVED_DURING_DERIVED_RESET
+    if os.getenv("OSWM_REPLICATION_CHECKPOINT"):
+        preserve_paths += (
+            "quality_check/completeness/data.json",
+            "hub/watcher/changesets.xml",
+        )
+    for relative in preserve_paths:
         path = root / relative
         if path.is_file():
             preserved[relative] = path.read_bytes()

@@ -46,7 +46,7 @@ def current_codebase_revision(root: Path) -> str | None:
     return result.stdout.strip() or None if result.returncode == 0 else None
 
 
-def decide(root: Path, *, watcher_status: int, force: bool = False) -> dict[str, Any]:
+def decide(root: Path, *, watcher_status: int, force: bool = False, replication_pending: bool = False) -> dict[str, Any]:
     registry_path = root / "data/updates/registry.json"
     registry = _load_json(registry_path)
     current_revision = current_codebase_revision(root)
@@ -54,7 +54,9 @@ def decide(root: Path, *, watcher_status: int, force: bool = False) -> dict[str,
     raw_missing = [item for item in RAW_OUTPUTS if not (root / item).is_file()]
     required_missing = missing_required(root)
 
-    if force:
+    if replication_pending:
+        mode, reason = "generate", "unpublished_replication_checkpoint"
+    elif force:
         # force_regeneration requests derived products, not an unnecessary
         # provider refresh. Still acquire on cold/changed/inconclusive runs.
         mode = "generate" if raw_missing or watcher_status != 0 else "rebuild"
@@ -104,6 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     decision = subparsers.add_parser("decide")
     decision.add_argument("--watcher-status", type=int, required=True)
     decision.add_argument("--force", action="store_true")
+    decision.add_argument("--replication-pending", action="store_true")
     decision.add_argument("--output", type=Path)
     subparsers.add_parser("record-success")
     args = parser.parse_args(argv)
@@ -112,7 +115,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "record-success":
         record_success(root)
         return 0
-    payload = decide(root, watcher_status=args.watcher_status, force=args.force)
+    payload = decide(root, watcher_status=args.watcher_status, force=args.force,
+                     replication_pending=args.replication_pending)
     rendered = json.dumps(payload, indent=2) + "\n"
     if args.output:
         output = args.output if args.output.is_absolute() else root / args.output
