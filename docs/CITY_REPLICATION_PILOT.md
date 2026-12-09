@@ -166,4 +166,5 @@ This opt-in mode downloads a full covering regional extract when necessary to
 bootstrap, refresh, or repair a checkpoint. Preserve `data/replication/city.osm.pbf`
 and its adjacent refresh receipt between runs. The node reads both pedestrian
 features and completeness roads from that checkpoint. The daily watcher
-retains previously archived changeset statistics.
+retains previously archived changeset statistics. Daily builds reuse the last
+published tile zoom settings as starting points for size checks.

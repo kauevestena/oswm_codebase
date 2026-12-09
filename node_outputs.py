@@ -242,6 +242,7 @@ def reset_derived(root: Path) -> list[str]:
         preserve_paths += (
             "quality_check/completeness/data.json",
             "hub/watcher/changesets.xml",
+            "global_params.json",
         )
     for relative in preserve_paths:
         path = root / relative
