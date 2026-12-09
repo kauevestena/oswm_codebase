@@ -1,6 +1,6 @@
 """Offline replication tests with real PBFs and compressed OSM change files."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import gzip
 
 import osmium
@@ -10,6 +10,7 @@ from shapely.geometry import box
 
 import city_replication
 from benchmarks.city_replication_history import replay_history
+from city_checkpoint import RegionalRefreshRequired, latest_refresh_slot, load_refresh_day, maintain_checkpoint
 from city_replication import ReplicationError, audit, buffered_bounds, setup_checkpoint, source_state, write_seed
 from time_utils import isoformat_utc
 
@@ -205,3 +206,59 @@ def test_streaming_snapshot_comparison_reports_differences_and_typed_references(
     assert report["dangling_references"] == {"count": 1, "sample": [("n", 2)]}
     with pytest.raises(ReplicationError, match="missing city references"):
         city_replication.compare_snapshots(reference, candidate)
+
+
+def test_refresh_schedule_has_distinct_days_and_recognizes_missed_slots(tmp_path):
+    table = tmp_path / "refresh.csv"
+    table.write_text("node_id,day_of_month\nmilan,15\nparis,23\n")
+    milan, paris = (load_refresh_day(table, node) for node in ("milan", "paris"))
+    assert latest_refresh_slot(date(2027, 1, 14), milan) == date(2026, 10, 15)
+    assert latest_refresh_slot(date(2027, 1, 15), milan) == date(2027, 1, 15)
+    assert latest_refresh_slot(date(2027, 1, 15), paris) == date(2026, 10, 23)
+    assert latest_refresh_slot(date(2027, 2, 2), paris) == date(2027, 1, 23)
+    assert latest_refresh_slot(date(2027, 4, 23), paris) == date(2027, 4, 23)
+    table.write_text("node_id,day_of_month\nmilan,15\nparis,15\n")
+    with pytest.raises(ValueError, match="unique day"):
+        load_refresh_day(table, "milan")
+
+
+def test_checkpoint_renews_only_once_when_a_node_misses_its_slot(tmp_path):
+    objects = [node(1, .001), node(2, .002), way(10, (1, 2))]
+    source = snapshot(tmp_path, 10, objects)
+    checkpoint = tmp_path / "city.osm.pbf"
+    today = date(2026, 12, 6)
+    assert maintain_checkpoint(checkpoint, CITY, 15, today, regional=source)["reason"] == "bootstrap"
+    receipt = checkpoint.with_suffix(".pbf.refresh.json")
+    receipt.write_text(receipt.read_text().replace("2026-12-06", "2026-09-06"))
+    with pytest.raises(RegionalRefreshRequired, match="^scheduled$"):
+        maintain_checkpoint(checkpoint, CITY, 15, today)
+    assert maintain_checkpoint(checkpoint, CITY, 15, today, regional=source)["reason"] == "scheduled"
+    with RecordedDiff({10: ""}) as feed:
+        assert maintain_checkpoint(checkpoint, CITY, 15, today, server=feed)["action"] == "unchanged"
+
+
+@pytest.mark.parametrize("missing_diff", [False, True])
+def test_checkpoint_preserves_previous_pbf_and_recovers_by_regional_refresh(tmp_path, missing_diff):
+    objects = [node(1, .001), node(2, .002), way(10, (1, 2)), way(20, (2, 1), highway="")]
+    relation = ('<relation id="30" version="1"><member type="way" ref="10" role="outer"/>'
+                '<member type="way" ref="20" role="inner"/><tag k="type" v="multipolygon"/>'
+                '<tag k="highway" v="pedestrian"/></relation>')
+    baseline = snapshot(tmp_path, 10, objects)
+    reference = snapshot(tmp_path, 11, [*objects, relation])
+    checkpoint = tmp_path / "city.osm.pbf"
+    start, end = date(2026, 12, 6), date(2026, 12, 7)
+    maintain_checkpoint(checkpoint, CITY, 15, start, regional=baseline)
+    original = checkpoint.read_bytes()
+    receipt = checkpoint.with_suffix(".pbf.refresh.json")
+    original_receipt = receipt.read_bytes()
+    with RecordedDiff(f"<create>{relation}</create>", missing=missing_diff) as server:
+        message = "retrieve" if missing_diff else "dangling references"
+        with pytest.raises(RegionalRefreshRequired, match=message):
+            maintain_checkpoint(checkpoint, CITY, 15, end, server=server)
+        with pytest.raises(ReplicationError, match="required cutoff"):
+            maintain_checkpoint(checkpoint, CITY, 15, end, regional=baseline, server=server)
+        assert checkpoint.read_bytes() == original
+        assert receipt.read_bytes() == original_receipt
+        result = maintain_checkpoint(checkpoint, CITY, 15, end, regional=reference, server=server)
+        assert result["action"] == "rebuilt" and result["sequence"] == 11
+        assert maintain_checkpoint(checkpoint, CITY, 15, end, server=server)["action"] == "unchanged"

@@ -114,3 +114,29 @@ Geofabrik's older `-updates` directory spelling. For repeated tests, pass
 `--diff-directory` with compressed change files named `{sequence}.osc.gz`.
 The benchmark stages all checkpoints in its work directory and writes a
 report even when the endpoint comparison fails.
+
+## Test the scheduled refresh policy
+
+`city_checkpoint.py` tests daily advancement and regional refresh in an
+isolated node checkout. Supply `data/regional_refresh.csv` from the
+[OSWM index map repository](https://github.com/kauevestena/opensidewalkmap).
+Each node uses its own UTC day in January, April, July and October. A node
+that missed its slot refreshes the next time it runs. A receipt beside the
+checkpoint records the last successful full refresh. Daily diffs preserve
+that date.
+
+```sh
+python oswm_codebase/city_checkpoint.py --node milan \
+  --schedule /path/to/opensidewalkmap/data/regional_refresh.csv
+```
+
+When a full refresh is due or a replay has dangling references, the command
+reports `regional_refresh_required` and exits with code 3. Supply a current
+full regional PBF using `--regional-snapshot` to attempt the rebuild. The
+replacement must cover the required replication cutoff and pass reference
+validation before it replaces the previous checkpoint.
+
+This command is a checkpoint canary. It checks reference completeness during
+daily advancement, and the quarterly full refresh restores objects that may
+have entered the city without a detectable dependency in the observed diffs.
+The endpoint benchmark remains the independent equality test.
