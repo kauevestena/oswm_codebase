@@ -9,6 +9,7 @@ import pytest
 from shapely.geometry import box
 
 import city_replication
+from benchmarks.city_replication_history import replay_history
 from city_replication import ReplicationError, audit, buffered_bounds, setup_checkpoint, source_state, write_seed
 from time_utils import isoformat_utc
 
@@ -28,12 +29,12 @@ def way(identifier, refs, version=1, highway="footway"):
     return f'<way id="{identifier}" version="{version}">{members}{tag}</way>'
 
 
-def snapshot(tmp_path, sequence, objects):
+def snapshot(tmp_path, sequence, objects, *, feed=FEED):
     xml = tmp_path / f"{sequence}.osm"
     xml.write_text(f'<osm version="0.6">{"".join(objects)}</osm>')
     pbf = tmp_path / f"{sequence}.osm.pbf"
     header = osmium.io.Header()
-    header.set("osmosis_replication_base_url", FEED)
+    header.set("osmosis_replication_base_url", feed)
     header.set("osmosis_replication_sequence_number", str(sequence))
     header.set("osmosis_replication_timestamp", isoformat_utc(START + timedelta(days=sequence - 10)))
     with osmium.SimpleWriter(str(pbf), header=header) as writer:
@@ -171,3 +172,20 @@ def test_setup_rejects_nonconsecutive_references_before_installing(tmp_path):
     with pytest.raises(ReplicationError, match="consecutive"):
         setup_checkpoint(source, [reference], checkpoint, CITY)
     assert not checkpoint.exists()
+
+
+@pytest.mark.parametrize("outside", [.013, .025])
+def test_history_audits_endpoint_after_replaying_compacted_checkpoints(tmp_path, outside):
+    original = [node(1, .001), node(2, .002), node(3, outside), node(4, outside + .001),
+                way(10, (1, 2)), way(20, (3, 4))]
+    first_change = node(1, .0012, version=2)
+    second_change = node(3, .005, version=2)
+    baseline = snapshot(tmp_path, 10, original, feed=FEED.removesuffix("/updates") + "-updates")
+    reference = snapshot(tmp_path, 12, [first_change, original[1], second_change, *original[3:]])
+    changes = {11: f"<modify>{first_change}</modify>", 12: f"<modify>{second_change}</modify>"}
+    with RecordedDiff(changes) as server:
+        report = replay_history(baseline, reference, CITY, tmp_path, checkpoint_every=1, server=server)
+    assert report["feed"] == FEED
+    assert [(r["first_diff"], r["last_diff"]) for r in report["checkpoints"]] == [(11, 11), (12, 12)]
+    assert report["city"]["matches"] is (outside == .013)
+    assert report["buffered"]["matches"] is (outside == .013)

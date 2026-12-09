@@ -55,6 +55,15 @@ def source_state(path, *, require_regional=False):
     return state
 
 
+def replication_feed_url(url):
+    """Match Geofabrik's legacy regional directory to its current URL."""
+    path = urlsplit(url)
+    directory = path.path.rstrip("/")
+    if directory.endswith("-updates"):
+        directory = directory.removesuffix("-updates") + "/updates"
+    return path._replace(path=directory).geturl()
+
+
 def load_polygon(path):
     value = json.loads(path.read_text())
     if value["type"] == "FeatureCollection":
@@ -264,7 +273,7 @@ def compare_snapshots(candidate, reference):
 
 def apply_replication(seed, candidate, target, server):
     start = source_state(seed)
-    if (start.url.rstrip("/") != target.url.rstrip("/") or target.timestamp <= start.timestamp
+    if (replication_feed_url(start.url) != replication_feed_url(target.url) or target.timestamp <= start.timestamp
             or not 0 < target.sequence - start.sequence <= MAX_SEQUENCES):
         raise ReplicationError("Reference must be a newer extract on the same feed, within 14 sequences")
     try:
@@ -313,7 +322,7 @@ def audit(seed, reference, polygon, metres, *, advance=False, reseed_on_mismatch
         folder = Path(temporary)
         replayed = folder / "replayed.osm.pbf"
         if server is None:
-            with ReplicationServer(target.url) as connection:
+            with ReplicationServer(replication_feed_url(target.url)) as connection:
                 connection.set_request_parameter("timeout", 30)
                 apply_replication(seed, replayed, target, connection)
         else:
@@ -364,7 +373,7 @@ def setup_checkpoint(source, references, checkpoint, polygon, metres=DEFAULT_BUF
     previous = baseline
     for reference in references:
         target = source_state(reference, require_regional=True)
-        if (target.url.rstrip("/") != baseline.url.rstrip("/")
+        if (replication_feed_url(target.url) != replication_feed_url(baseline.url)
                 or target.sequence != previous.sequence + 1
                 or target.timestamp <= previous.timestamp):
             raise ReplicationError("Setup requires consecutive, newer references from the baseline feed")
@@ -372,7 +381,7 @@ def setup_checkpoint(source, references, checkpoint, polygon, metres=DEFAULT_BUF
 
     report = {"selected_buffer_metres": None, "attempts": []}
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
-    connection = ReplicationServer(baseline.url) if server is None else nullcontext(server)
+    connection = ReplicationServer(replication_feed_url(baseline.url)) if server is None else nullcontext(server)
     with TemporaryDirectory(dir=checkpoint.parent, prefix=".city-setup-") as temporary, connection as feed:
         if server is None:
             feed.set_request_parameter("timeout", 30)

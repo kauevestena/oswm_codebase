@@ -92,3 +92,25 @@ The deterministic PBF fixtures in `tests/test_city_replication.py` exercise
 changed and removed tags, deletions, ways spanning the boundary, multipolygon
 references, and a node-only edit that moves a previously unknown way into the
 city. They also verify that an unavailable diff preserves the previous seed.
+
+## Replay a long interval
+
+Use `benchmarks/city_replication_history.py` to validate a city seed over a range
+with two dated regional PBFs. The benchmark applies every published sequence
+after the baseline through the reference cutoff. It keeps a cropped city
+checkpoint every 14 updates by default. The final report compares both
+inventories against the independent endpoint and lists sampled object IDs
+for any differences. Use `--checkpoint-every 1` to crop after each daily update.
+
+```sh
+python benchmarks/city_replication_history.py \
+  /tmp/nord-ovest-260901.osm.pbf /tmp/nord-ovest-261201.osm.pbf \
+  --polygon /path/to/milan/data/boundaries/polygon.geojson \
+  --report /tmp/milan-history.json
+```
+
+The replay uses the regional feed in the PBF headers and recognizes
+Geofabrik's older `-updates` directory spelling. For repeated tests, pass
+`--diff-directory` with compressed change files named `{sequence}.osc.gz`.
+The benchmark stages all checkpoints in its work directory and writes a
+report even when the endpoint comparison fails.
