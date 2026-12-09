@@ -259,6 +259,18 @@ def test_derived_reset_removes_stale_products_but_preserves_weekly_dictionary(tm
     assert (tmp_path / "quality_check/keys_without_wiki.json").read_text() == "{}\n"
 
 
+def test_replication_reset_keeps_published_tile_zoom_hints(tmp_path, monkeypatch):
+    (tmp_path / "config.py").write_text('CITY_NAME = "Test"\n')
+    (tmp_path / "oswm_codebase").mkdir()
+    zoom_hints = tmp_path / "global_params.json"
+    zoom_hints.write_text('{"tile_max_zoom": {"hazard": 17}}\n')
+    monkeypatch.setenv("OSWM_REPLICATION_CHECKPOINT", "data/replication/city.osm.pbf")
+
+    reset_derived(tmp_path)
+
+    assert json.loads(zoom_hints.read_text()) == {"tile_max_zoom": {"hazard": 17}}
+
+
 def test_initialization_reset_is_dry_run_first_and_recreates_empty_registry(tmp_path):
     (tmp_path / "config.py").write_text('CITY_NAME = "Test"\n')
     (tmp_path / "oswm_codebase").mkdir()

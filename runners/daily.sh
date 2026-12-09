@@ -19,13 +19,29 @@ run_step() {
 }
 
 WATCHER_STATUS=0
-"$PYTHON_BIN" oswm_codebase/datahub/watcher/watcher_lib.py || WATCHER_STATUS=$?
-
 DECISION_ARGS=(
-    --root . decide
-    --watcher-status "$WATCHER_STATUS"
-    --output data/updates/pipeline_decision.json
+    --root . decide --output data/updates/pipeline_decision.json
 )
+COMPLETENESS_ARGS=()
+if [[ -n "${OSWM_REPLICATION_NODE:-}" || -n "${OSWM_REPLICATION_SCHEDULE:-}" ]]; then
+    if [[ -z "${OSWM_REPLICATION_NODE:-}" || -z "${OSWM_REPLICATION_SCHEDULE:-}" ]]; then
+        echo "Replication requires OSWM_REPLICATION_NODE and OSWM_REPLICATION_SCHEDULE" >&2
+        exit 2
+    fi
+    export OSWM_REPLICATION_CHECKPOINT="data/replication/city.osm.pbf"
+    PREPARE_STATUS=0
+    "$PYTHON_BIN" oswm_codebase/prepare_daily_replication.py || PREPARE_STATUS=$?
+    case "$PREPARE_STATUS" in
+        0) ;;
+        10) DECISION_ARGS+=(--replication-pending) ;;
+        *) exit "$PREPARE_STATUS" ;;
+    esac
+    COMPLETENESS_ARGS+=(--offline)
+else
+    unset OSWM_REPLICATION_CHECKPOINT
+    "$PYTHON_BIN" oswm_codebase/datahub/watcher/watcher_lib.py || WATCHER_STATUS=$?
+fi
+DECISION_ARGS+=(--watcher-status "$WATCHER_STATUS")
 case "${OSWM_FORCE_REGEN:-}" in
     1|true|TRUE|yes|YES|on|ON) DECISION_ARGS+=(--force) ;;
 esac
@@ -62,7 +78,7 @@ else
     run_step oswm_codebase/webmap/create_webmap_new.py "create_webmap_new"
     run_step oswm_codebase/data_quality/tag_values_checking.py "tag_values_checking"
     run_step oswm_codebase/data_quality/quality_check_compiling.py "quality_check_compiling"
-    run_step oswm_codebase/data_quality/completeness/completeness_runner.py "completeness_runner"
+    run_step oswm_codebase/data_quality/completeness/completeness_runner.py "completeness_runner" "${COMPLETENESS_ARGS[@]}"
     run_step oswm_codebase/data_quality/external_qc.py "external_qc"
     run_step oswm_codebase/dashboard/statistics_generation.py "statistics_generation"
     run_step oswm_codebase/generation/routing_demo_gen.py "routing_demo_gen"
@@ -88,7 +104,9 @@ fi
 if [ "$MODE" != "skip" ]; then
     # Rebuilding products does not refresh OSM data. Preserve the initial
     # watcher decision unless acquisition and every generation step succeeded.
-    if [ "$MODE" = "generate" ]; then
+    if [[ -n "${OSWM_REPLICATION_CHECKPOINT:-}" ]]; then
+        "$PYTHON_BIN" oswm_codebase/datahub/watcher/watcher_lib.py --render-replication || exit 1
+    elif [ "$MODE" = "generate" ]; then
         "$PYTHON_BIN" oswm_codebase/datahub/watcher/watcher_lib.py --render-current || exit 1
     else
         "$PYTHON_BIN" oswm_codebase/datahub/watcher/watcher_lib.py --render-only || exit 1
@@ -96,6 +114,6 @@ if [ "$MODE" != "skip" ]; then
     "$PYTHON_BIN" oswm_codebase/build_provenance.py --root . --mode "$MODE" || exit 1
 fi
 
-"$PYTHON_BIN" oswm_codebase/node_outputs.py --root . require
-"$PYTHON_BIN" oswm_codebase/pipeline_decision.py --root . record-success
+"$PYTHON_BIN" oswm_codebase/node_outputs.py --root . require || exit 1
+"$PYTHON_BIN" oswm_codebase/pipeline_decision.py --root . record-success || exit 1
 rm -f data/updates/pipeline_failures.txt

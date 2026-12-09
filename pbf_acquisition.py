@@ -331,24 +331,23 @@ def features_from_pbf(osmnx, path, polygon, tags, *, temporary_dir=None):
         return features
 
 
-def features_from_polygon_pbf(
-    osmnx, polygon, tags, *, region="auto", cache_dir=".cache/oswm/pbf",
+def regional_snapshot(
+    polygon, *, region="auto", cache_dir=".cache/oswm/pbf",
     max_download_bytes=1024 * 1024 * 1024, max_age_hours=72, minimum_timestamp=None,
 ):
-    """Acquire current features with an auditable source timestamp and checksum."""
+    """Download a regional snapshot covering the requested area."""
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     identifier, url = select_region(
         _cached_json(INDEX_URL, cache_dir), polygon, region,
         boundary_loader=lambda url: _cached_json(url, cache_dir),
     )
-    LOGGER.warning("Overpass unavailable; using Geofabrik PBF region %s", identifier)
+    LOGGER.info("Using Geofabrik PBF region %s", identifier)
     path, timestamp, checksum, cache_hit = _cached_snapshot(
         url, cache_dir, max_download_bytes=max_download_bytes,
         max_age_hours=max_age_hours, minimum_timestamp=minimum_timestamp,
     )
-    features = features_from_pbf(osmnx, path, polygon, tags, temporary_dir=cache_dir)
-    features.attrs[PROVENANCE_KEY] = {
+    return path, {
         "provider": "geofabrik_pbf",
         "region": identifier,
         "source_url": url,
@@ -356,5 +355,34 @@ def features_from_polygon_pbf(
         "acquired_at": isoformat_utc(),
         "sha256": checksum,
         "cache_hit": cache_hit,
+    }
+
+
+def features_from_polygon_pbf(osmnx, polygon, tags, **options):
+    """Acquire current features with an auditable source timestamp and checksum."""
+    path, provenance = regional_snapshot(polygon, **options)
+    features = features_from_pbf(osmnx, path, polygon, tags, temporary_dir=path.parent)
+    features.attrs[PROVENANCE_KEY] = provenance
+    return features
+
+
+def checkpoint_checksum(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def features_from_city_checkpoint(osmnx, path, polygon, tags):
+    from city_replication import source_state
+
+    path = Path(path)
+    state = source_state(path)
+    features = features_from_pbf(osmnx, path, polygon, tags, temporary_dir=path.parent)
+    features.attrs[PROVENANCE_KEY] = {
+        "provider": "geofabrik_city_replication",
+        "source_url": state.url,
+        "sequence": state.sequence,
+        "sha256": checkpoint_checksum(path),
+        "snapshot_timestamp": isoformat_utc(state.timestamp),
+        "acquired_at": isoformat_utc(),
     }
     return features

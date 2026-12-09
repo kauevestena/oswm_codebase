@@ -75,7 +75,8 @@ for layername in layers_dict:
         input_features = None
 
     # Start with saved max zoom level if available in global_params.json, else default to TILES_MAX_ZOOM
-    current_max_zoom = global_params["tile_max_zoom"].get(layername, TILES_MAX_ZOOM)
+    saved_zoom = global_params["tile_max_zoom"].get(layername, TILES_MAX_ZOOM)
+    current_max_zoom = max(TILES_MIN_ZOOM, min(TILES_MAX_ZOOM, saved_zoom))
 
     while True:
         # Build ogr2ogr command

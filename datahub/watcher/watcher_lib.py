@@ -696,7 +696,7 @@ def generate_changeset_rss_feed(activity: dict):
     with open(watcher_changesets_rss_path, "w", encoding="utf-8") as f:
         f.write(rss)
 
-def generate_watcher_page(history: dict, results: dict, activity: dict):
+def generate_watcher_page(history: dict, results: dict, activity: dict, *, archived=False):
     # Prepare data for the stacked bar chart
     layers = list(history.get("layers", {}).keys())
     
@@ -735,7 +735,9 @@ def generate_watcher_page(history: dict, results: dict, activity: dict):
     # Yesterday's Changesets HTML
     yesterday_html = ""
     yesterday_list = activity.get("yesterday", [])
-    if not yesterday_list:
+    if archived:
+        yesterday_html = "<p>Changeset statistics are archived while the node updates from Geofabrik replication.</p>"
+    elif not yesterday_list:
         yesterday_html = "<p style='color: var(--text-muted); padding: 0.5rem 0;'>No changesets affecting OSWM features yesterday.</p>"
     else:
         yesterday_html = """
@@ -782,7 +784,9 @@ def generate_watcher_page(history: dict, results: dict, activity: dict):
     # Top 5 Deletions HTML
     deletions_html = ""
     deletions_list = activity.get("top_deletions", [])
-    if not deletions_list:
+    if archived:
+        deletions_html = "<p>Historical deletion activity is available in the archived changeset feed.</p>"
+    elif not deletions_list:
         deletions_html = "<p style='color: var(--text-muted); padding: 0.5rem 0;'>No deletion changesets in the last 120 days.</p>"
     else:
         deletions_html = """
@@ -1226,11 +1230,27 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="render an all-current decision after a successful data refresh",
     )
+    parser.add_argument("--render-replication", action="store_true",
+                        help="Render the verified replication state with archived changeset statistics")
     args = parser.parse_args(argv)
     decision_path = os.path.join(os.path.dirname(updating_infos_path), "watcher_decision.json")
 
-    if args.render_only and args.render_current:
-        parser.error("--render-only and --render-current are mutually exclusive")
+    if sum((args.render_only, args.render_current, args.render_replication)) > 1:
+        parser.error("Choose one watcher render mode")
+
+    if args.render_replication:
+        results = {layer: False for layer in OHSOME_FILTER_MAP}
+        history = read_json(watcher_history_path) if os.path.exists(watcher_history_path) else {}
+        os.makedirs(os.path.dirname(watcher_page_path), exist_ok=True)
+        generate_rss_feed(history)
+        if not os.path.exists(watcher_changesets_rss_path):
+            generate_changeset_rss_feed({})
+        generate_watcher_page(history, results, {}, archived=True)
+        dump_json({
+            "schema_version": 1, "checked_at": isoformat_utc(), "needs_update": False,
+            "layers": results, "source": "geofabrik_city_replication",
+        }, decision_path)
+        return 0
 
     if args.render_current:
         results = {layer: False for layer in OHSOME_FILTER_MAP}
