@@ -17,6 +17,14 @@ on:
         required: false
         default: false
         type: boolean
+      replication_node:
+        description: Optional node ID from the index map refresh table
+        type: string
+        default: ""
+      dry_run:
+        description: Build and stage the publication locally without pushing
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -49,6 +57,14 @@ jobs:
       - name: Record exact core revision
         run: echo "OSWM_CORE_REVISION=$(git -C oswm_codebase rev-parse HEAD)" >> "$GITHUB_ENV"
 
+      - name: Check out the index map refresh table
+        if: inputs.mode == 'daily' && inputs.replication_node != ''
+        uses: actions/checkout@v4
+        with:
+          repository: kauevestena/opensidewalkmap
+          path: .oswm-index
+          persist-credentials: false
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -72,7 +88,11 @@ jobs:
       - name: Run requested OSWM build mode
         env:
           OSWM_BUILD_MODE: ${{ inputs.mode }}
+          OSWM_REPLICATION_NODE: ${{ inputs.mode == 'daily' && inputs.replication_node || '' }}
         run: |
+          if [[ -n "$OSWM_REPLICATION_NODE" ]]; then
+            export OSWM_REPLICATION_SCHEDULE=.oswm-index/data/regional_refresh.csv
+          fi
           case "$OSWM_BUILD_MODE" in
             daily|weekly|setup|special|custom)
               bash "oswm_codebase/runners/$OSWM_BUILD_MODE.sh"
@@ -88,7 +108,6 @@ jobs:
         run: |
           python oswm_codebase/other/auxiliary_scripts/validate_tiles.py
           python oswm_codebase/node_outputs.py --root . require
-          python oswm_codebase/node_outputs.py --root . validate-sizes --max-mib 95
 
       - name: Validate self-contained published runtime
         if: inputs.mode != 'special'
@@ -107,7 +126,12 @@ jobs:
           esac
           python oswm_codebase/node_outputs.py --root . stage "$profile"
 
+      - name: Validate staged daily product sizes
+        if: inputs.mode == 'daily'
+        run: python oswm_codebase/node_outputs.py --root . validate-sizes --max-mib 95
+
       - name: Commit generated products
+        if: ${{ !inputs.dry_run }}
         id: commit
         run: |
           echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -121,7 +145,7 @@ jobs:
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - name: Deploy published changes
-        if: steps.commit.outputs.changed == 'true' && inputs.mode != 'special'
+        if: ${{ !inputs.dry_run && steps.commit.outputs.changed == 'true' && inputs.mode != 'special' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run pages.yml --ref "$GITHUB_REF_NAME"

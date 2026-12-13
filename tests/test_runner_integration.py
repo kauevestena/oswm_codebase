@@ -17,6 +17,7 @@ from runtime_validation import Assets, CSS_URL
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER_SCRIPTS = (
+    "prepare_daily_replication.py",
     "runtime_assets.py",
     "patch_readme_homepage.py",
     "build_provenance.py",
@@ -74,6 +75,8 @@ with (root / "events.log").open("a") as handle:
     handle.write(relative + "\\n")
 if relative == os.environ.get("FAIL_STEP"):
     raise SystemExit(1)
+if relative == "prepare_daily_replication.py":
+    raise SystemExit(int(os.environ["REPLICATION_EXIT"]))
 if relative == "runtime_assets.py":
     path = root / "oswm_runtime/runtime_manifest.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -84,7 +87,7 @@ if relative == "build_provenance.py":
 if relative == "datahub/watcher/watcher_lib.py":
     with (root / "watcher_calls.log").open("a") as handle:
         handle.write(" ".join(sys.argv[1:]) + "\\n")
-    if "--render-only" in sys.argv or "--render-current" in sys.argv:
+    if any(argument.startswith("--render-") for argument in sys.argv):
         raise SystemExit(0)
     raise SystemExit(int(os.environ.get("WATCHER_EXIT", "0")))
 if relative == "getting_data.py":
@@ -182,6 +185,25 @@ def test_no_change_runner_skips_osm_dependent_generation(tmp_path):
     assert "metadata/metadata_generation.py" in events
     assert events.index("metadata/metadata_generation.py") < events.index("metadata/stac_generation.py") < events.index("datahub/API/generate_api.py")
     assert events.count("datahub/watcher/watcher_lib.py") == 1
+
+
+@pytest.mark.parametrize("status", [0, 1, 10])
+def test_replication_runner_prioritizes_unpublished_checkpoint_and_stops_on_failure(
+        tmp_path, monkeypatch, status):
+    _prepare_fixture(tmp_path, complete=True, recorded_revision="old")
+    monkeypatch.setenv("OSWM_REPLICATION_NODE", "milan")
+    monkeypatch.setenv("OSWM_REPLICATION_SCHEDULE", "refresh.csv")
+    monkeypatch.setenv("REPLICATION_EXIT", str(status))
+    result = _run(tmp_path, revision="new", watcher_exit=2)
+    events = (tmp_path / "events.log").read_text().splitlines()
+    assert events[0] == "prepare_daily_replication.py"
+    if status == 1:
+        assert result.returncode == 1
+        assert events == ["prepare_daily_replication.py"]
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert ("getting_data.py" in events) is (status == 10)
+        assert (tmp_path / "watcher_calls.log").read_text().splitlines() == ["--render-replication"]
 
 
 def test_stac_failure_prevents_pipeline_success(tmp_path, monkeypatch):

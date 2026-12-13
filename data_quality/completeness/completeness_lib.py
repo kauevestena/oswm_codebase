@@ -27,7 +27,7 @@ from functions import get_boundaries_infos, create_folder_if_not_exists, dump_js
 from branding import branding_asset_url
 import constants as node_config
 from overpass_acquisition import DEFAULT_OVERPASS_ENDPOINTS, features_from_polygon_with_failover
-from pbf_acquisition import PROVENANCE_KEY, pbf_options_from_config
+from pbf_acquisition import PROVENANCE_KEY, features_from_city_checkpoint, pbf_options_from_config
 from constants import (
     CITY_NAME,
     boundaries_geojson_path,
@@ -84,7 +84,8 @@ ATTRIBUTE_RULES = {
 
 def fetch_or_load_roads(bounds, cache_path=ROADS_CACHE_PATH, silent=False):
     """Load roads from cache or fetch via Overpass, with regional PBF failover."""
-    if os.path.exists(cache_path):
+    checkpoint = os.environ.get("OSWM_REPLICATION_CHECKPOINT")
+    if not checkpoint and os.path.exists(cache_path):
         if not silent:
             print("[completeness] Loading cached road network...")
         return gpd.read_parquet(cache_path)
@@ -96,15 +97,18 @@ def fetch_or_load_roads(bounds, cache_path=ROADS_CACHE_PATH, silent=False):
 
     # osmnx v2: bbox = (left, bottom, right, top) = (west, south, east, north)
     tags = {"highway": ROAD_HIGHWAY_TYPES}
-    roads = features_from_polygon_with_failover(
-        ox,
-        box(*bounds),
-        tags,
-        endpoints=getattr(node_config, "OVERPASS_ENDPOINTS", DEFAULT_OVERPASS_ENDPOINTS),
-        attempts_per_endpoint=getattr(node_config, "OVERPASS_ATTEMPTS_PER_ENDPOINT", 2),
-        backoff_seconds=getattr(node_config, "OVERPASS_BACKOFF_SECONDS", 5),
-        pbf_options=pbf_options_from_config(node_config),
-    )
+    if checkpoint:
+        roads = features_from_city_checkpoint(ox, checkpoint, box(*bounds), tags)
+    else:
+        roads = features_from_polygon_with_failover(
+            ox,
+            box(*bounds),
+            tags,
+            endpoints=getattr(node_config, "OVERPASS_ENDPOINTS", DEFAULT_OVERPASS_ENDPOINTS),
+            attempts_per_endpoint=getattr(node_config, "OVERPASS_ATTEMPTS_PER_ENDPOINT", 2),
+            backoff_seconds=getattr(node_config, "OVERPASS_BACKOFF_SECONDS", 5),
+            pbf_options=pbf_options_from_config(node_config),
+        )
     acquisition = roads.attrs.get(PROVENANCE_KEY, {})
 
     # Keep only line geometries
@@ -513,6 +517,10 @@ def get_next_historical_timestamp(existing_timestamps):
 
 def get_current_timestamp():
     """Get today's date as timestamp string."""
+    checkpoint = os.environ.get("OSWM_REPLICATION_CHECKPOINT")
+    if checkpoint:
+        from city_replication import source_state
+        return source_state(checkpoint).timestamp.date().isoformat()
     return datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
 
 

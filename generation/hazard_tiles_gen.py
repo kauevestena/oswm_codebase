@@ -59,7 +59,8 @@ if os.path.exists(global_params_path):
 if "tile_max_zoom" not in global_params:
     global_params["tile_max_zoom"] = {}
 
-current_max_zoom = global_params["tile_max_zoom"].get("hazard", TILES_MAX_ZOOM)
+saved_zoom = global_params["tile_max_zoom"].get("hazard", TILES_MAX_ZOOM)
+current_max_zoom = max(TILES_MIN_ZOOM, min(TILES_MAX_ZOOM, saved_zoom))
 
 # Generate a VRT file to bundle all profiles into one ogr2ogr pass
 vrt_path = os.path.join(hazard_analysis_folderpath, "hazard_layers.vrt")
