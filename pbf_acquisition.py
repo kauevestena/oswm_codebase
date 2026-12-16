@@ -23,6 +23,7 @@ from time_utils import isoformat_utc, parse_timestamp
 
 
 INDEX_URL = "https://download.geofabrik.de/index-v1.json"
+DEFAULT_DOWNLOAD_DEADLINE_SECONDS = 900
 LOGGER = logging.getLogger(__name__)
 PROVENANCE_KEY = "oswm_acquisition"
 
@@ -45,7 +46,7 @@ def pbf_options_from_config(config, *, minimum_timestamp=None):
     }
 
 
-def _download(url, destination, *, max_bytes, deadline_seconds=900):
+def _download(url, destination, *, max_bytes, deadline_seconds=DEFAULT_DOWNLOAD_DEADLINE_SECONDS):
     """Stream to a caller-owned temporary file with size and time limits."""
     started = time.monotonic()
     digest = hashlib.sha256()
@@ -58,8 +59,10 @@ def _download(url, destination, *, max_bytes, deadline_seconds=900):
         with open(destination, "wb") as output:
             for chunk in response.iter_content(chunk_size=1024 * 1024):
                 total += len(chunk)
-                if total > max_bytes or time.monotonic() - started > deadline_seconds:
-                    raise PbfAcquisitionError(f"Download exceeded size/time budget: {url}")
+                if total > max_bytes:
+                    raise PbfAcquisitionError(f"Download exceeds {max_bytes} bytes: {url}")
+                if time.monotonic() - started > deadline_seconds:
+                    raise PbfAcquisitionError(f"Download exceeded {deadline_seconds} seconds: {url}")
                 output.write(chunk)
                 digest.update(chunk)
     if not total:
@@ -169,7 +172,10 @@ def _snapshot_timestamp(path, *, now, max_age_hours, minimum_timestamp):
     return timestamp
 
 
-def _cached_snapshot(url, cache_dir, *, max_download_bytes, max_age_hours, minimum_timestamp):
+def _cached_snapshot(
+    url, cache_dir, *, max_download_bytes, max_age_hours, minimum_timestamp,
+    download_deadline_seconds=DEFAULT_DOWNLOAD_DEADLINE_SECONDS,
+):
     """Reuse a verified download for up to 24h; replace only after validation."""
     now = datetime.now(timezone.utc)
     stem = hashlib.sha256(url.encode()).hexdigest()[:24]
@@ -196,7 +202,9 @@ def _cached_snapshot(url, cache_dir, *, max_download_bytes, max_age_hours, minim
     # TemporaryDirectory also cleans up failed or interrupted downloads.
     with tempfile.TemporaryDirectory(prefix="download-", dir=cache_dir) as temporary:
         candidate = Path(temporary) / "snapshot.osm.pbf"
-        checksum = _download(url, candidate, max_bytes=max_download_bytes)
+        checksum = _download(
+            url, candidate, max_bytes=max_download_bytes, deadline_seconds=download_deadline_seconds,
+        )
         timestamp = _snapshot_timestamp(candidate, **validation)
         metadata = {
             "source_url": url,
@@ -334,6 +342,7 @@ def features_from_pbf(osmnx, path, polygon, tags, *, temporary_dir=None):
 def regional_snapshot(
     polygon, *, region="auto", cache_dir=".cache/oswm/pbf",
     max_download_bytes=1024 * 1024 * 1024, max_age_hours=72, minimum_timestamp=None,
+    download_deadline_seconds=DEFAULT_DOWNLOAD_DEADLINE_SECONDS,
 ):
     """Download a regional snapshot covering the requested area."""
     cache_dir = Path(cache_dir)
@@ -346,6 +355,7 @@ def regional_snapshot(
     path, timestamp, checksum, cache_hit = _cached_snapshot(
         url, cache_dir, max_download_bytes=max_download_bytes,
         max_age_hours=max_age_hours, minimum_timestamp=minimum_timestamp,
+        download_deadline_seconds=download_deadline_seconds,
     )
     return path, {
         "provider": "geofabrik_pbf",
