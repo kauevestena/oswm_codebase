@@ -13,6 +13,9 @@ from pbf_acquisition import checkpoint_checksum, regional_snapshot
 from time_utils import parse_timestamp
 
 
+REGIONAL_REFRESH_DOWNLOAD_DEADLINE_SECONDS = 30 * 60
+
+
 def saved_json(path):
     try:
         value = Path(path).read_text()
@@ -32,8 +35,11 @@ def main():
         result = maintain_checkpoint(checkpoint, polygon, day, today, metres=metres)
     except RegionalRefreshRequired as error:
         print(f"Full regional checkpoint refresh requested: {error}", flush=True)
-        region, _ = regional_snapshot(box(*buffered_bounds(polygon, metres)),
-                                      minimum_timestamp=error.minimum_timestamp)
+        region, _ = regional_snapshot(
+            box(*buffered_bounds(polygon, metres)),
+            minimum_timestamp=error.minimum_timestamp,
+            download_deadline_seconds=REGIONAL_REFRESH_DOWNLOAD_DEADLINE_SECONDS,
+        )
         result = maintain_checkpoint(checkpoint, polygon, day, today, regional=region, metres=metres)
 
     state = source_state(checkpoint)
