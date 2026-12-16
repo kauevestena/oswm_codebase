@@ -188,13 +188,13 @@ def test_end_to_end_fallback_cache_and_provenance(tmp_path, monkeypatch):
     downloads = []
 
     def download(url, destination, **kwargs):
-        downloads.append(url)
+        downloads.append((url, kwargs["deadline_seconds"]))
         data = json.dumps(index).encode() if url == pbf.INDEX_URL else path.read_bytes()
         Path(destination).write_bytes(data)
         return hashlib.sha256(data).hexdigest()
 
     monkeypatch.setattr(pbf, "_download", download)
-    options = {"cache_dir": tmp_path / "cache"}
+    options = {"cache_dir": tmp_path / "cache", "download_deadline_seconds": 1800}
     first = pbf.features_from_polygon_pbf(osmnx, AOI, TAGS, **options)
     second = pbf.features_from_polygon_pbf(osmnx, AOI, TAGS, **options)
     info = first.attrs[pbf.PROVENANCE_KEY]
@@ -204,13 +204,14 @@ def test_end_to_end_fallback_cache_and_provenance(tmp_path, monkeypatch):
     assert info["snapshot_timestamp"]
     assert info["cache_hit"] is False
     assert second.attrs[pbf.PROVENANCE_KEY]["cache_hit"] is True
-    assert len([url for url in downloads if url != pbf.INDEX_URL]) == 1
+    region_url = info["source_url"]
+    assert downloads == [(pbf.INDEX_URL, 90), (region_url, 1800)]
     assert set(first.index) == set(second.index)
     # A checksum mismatch forces a fresh download.
     next((tmp_path / "cache").glob("*.pbf")).write_bytes(b"corrupted")
     third = pbf.features_from_polygon_pbf(osmnx, AOI, TAGS, **options)
     assert third.attrs[pbf.PROVENANCE_KEY]["cache_hit"] is False
-    assert len([url for url in downloads if url != pbf.INDEX_URL]) == 2
+    assert downloads == [(pbf.INDEX_URL, 90), (region_url, 1800), (region_url, 1800)]
     assert not list((tmp_path / "cache").glob("features-*"))
 
 
