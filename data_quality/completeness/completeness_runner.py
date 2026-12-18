@@ -18,7 +18,7 @@ import argparse
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
-from functions import get_boundaries_bbox, record_datetime, dump_json, create_folder_if_not_exists
+from functions import get_boundaries_bbox, record_datetime, create_folder_if_not_exists
 from completeness_lib import run_completeness_analysis, generate_completeness_map
 
 # Output paths
@@ -72,7 +72,9 @@ def main():
 
     # 4. Save JSON
     create_folder_if_not_exists(OUTPUT_DIR)
-    dump_json(results, DATA_JSON_PATH)
+    # Keep the full history while limiting the size of the published JSON.
+    with open(DATA_JSON_PATH, "w", encoding="utf-8") as output:
+        json.dump(results, output, ensure_ascii=False, separators=(",", ":"))
     p(f"Data saved to {DATA_JSON_PATH}")
 
     # 5. Generate map
