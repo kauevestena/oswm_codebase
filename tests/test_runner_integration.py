@@ -62,7 +62,10 @@ LEGACY_HOMEPAGE_PATHS = (
 def _prepare_fixture(root: Path, *, complete: bool, recorded_revision: str | None) -> None:
     core = root / "oswm_codebase"
     (root / "config.py").write_text('CITY_NAME = "Fixture"\n')
-    for relative in ("runners/daily.sh", "pipeline_decision.py", "node_outputs.py", "time_utils.py"):
+    for relative in (
+        "runners/daily.sh", "pipeline_decision.py", "node_outputs.py", "time_utils.py",
+        "completeness_storage.py",
+    ):
         destination = core / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, destination)

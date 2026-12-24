@@ -10,6 +10,9 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from completeness_storage import HISTORY_DIR
 
 
 INITIALIZATION_RESET_PATHS = (
@@ -236,28 +239,35 @@ def reset_derived(root: Path) -> list[str]:
     """Remove derived state before a complete regeneration."""
 
     validate_node_root(root)
-    preserved: dict[str, bytes] = {}
     preserve_paths = PRESERVED_DURING_DERIVED_RESET
     if os.getenv("OSWM_REPLICATION_CHECKPOINT"):
         preserve_paths += (
             "quality_check/completeness/data.json",
+            f"quality_check/completeness/{HISTORY_DIR}",
             "hub/watcher/changesets.xml",
             "global_params.json",
         )
-    for relative in preserve_paths:
-        path = root / relative
-        if path.is_file():
-            preserved[relative] = path.read_bytes()
     removed: list[str] = []
-    for relative in DERIVED_RESET_PATHS:
-        path = root / relative
-        if path.exists() or path.is_symlink():
-            _remove(path)
-            removed.append(relative)
-    for relative, content in preserved.items():
-        path = root / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+    with TemporaryDirectory(dir=root) as scratch:
+        temporary = Path(scratch)
+        preserved = [relative for relative in preserve_paths if (root / relative).exists()]
+        try:
+            for relative in preserved:
+                target = temporary / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                (root / relative).rename(target)
+            for relative in DERIVED_RESET_PATHS:
+                path = root / relative
+                if path.exists() or path.is_symlink():
+                    _remove(path)
+                    removed.append(relative)
+        finally:
+            for relative in preserved:
+                source = temporary / relative
+                if source.exists():
+                    target = root / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    source.rename(target)
     return removed
 
 

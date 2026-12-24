@@ -13,6 +13,7 @@ import sys
 import time
 import json
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
 
 import mercantile
 import geopandas as gpd
@@ -25,6 +26,7 @@ from tqdm import tqdm
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 from functions import get_boundaries_infos, create_folder_if_not_exists, dump_json
 from branding import branding_asset_url
+from completeness_storage import ARCHIVE_FORMAT, HISTORY_DIR
 import constants as node_config
 from overpass_acquisition import DEFAULT_OVERPASS_ENDPOINTS, features_from_polygon_with_failover
 from pbf_acquisition import PROVENANCE_KEY, features_from_city_checkpoint, pbf_options_from_config
@@ -849,80 +851,31 @@ def run_completeness_analysis(
 
 def generate_completeness_map(data, output_dir, silent=False):
     """
-    Generate a standalone MapLibre GL JS choropleth map.
+    Generate a MapLibre GL JS choropleth map.
 
     Outputs index.html at output_dir/index.html.
     """
     create_folder_if_not_exists(output_dir)
 
-    # Build GeoJSON features for each zoom level
-    # We use the last timestamp's data for the initial view
-    timestamps = data.get("timestamps", [])
-    all_features = []
-
-    for zoom_str, zoom_data in data["zoom_levels"].items():
-        zoom = int(zoom_str)
-        for tile_id, tile_info in zoom_data["tiles"].items():
-            bbox = tile_info["bbox"]
-            west, south, east, north = bbox
-
-            coords = [
-                [west, south],
-                [east, south],
-                [east, north],
-                [west, north],
-                [west, south],
-            ]
-
-            # Flatten all timestamp data into properties
-            props = {
-                "tile_id": tile_id,
-                "zoom": zoom,
-                "bbox": bbox,
-            }
-
-            for i, entry in enumerate(tile_info.get("data", [])):
-                suffix = f"_t{i}"
-                props[f"road_length{suffix}"] = entry.get("road_length", 0)
-                props[f"footway_length{suffix}"] = entry.get("footway_length", 0)
-                props[f"sidewalk_length{suffix}"] = entry.get("sidewalk_length", 0)
-                props[f"footway_ratio{suffix}"] = entry.get("footway_ratio")
-                props[f"sidewalk_ratio{suffix}"] = entry.get("sidewalk_ratio")
-                
-                for tag in ATTRIBUTE_RULES:
-                    key = f"{tag}_ratio"
-                    if key in entry:
-                        props[f"{key}{suffix}"] = entry.get(key)
-
-            feature = {
-                "type": "Feature",
-                "geometry": {"type": "Polygon", "coordinates": [coords]},
-                "properties": props,
-            }
-            all_features.append(feature)
-
-    geojson = {"type": "FeatureCollection", "features": all_features}
-
-    # Get map center from metadata
-    bounds_meta = data["metadata"]["bounds"]
-    center_lon = (bounds_meta[0] + bounds_meta[2]) / 2
-    center_lat = (bounds_meta[1] + bounds_meta[3]) / 2
+    west, south, east, north = data["metadata"]["bounds"]
     city_name = data["metadata"].get("city", "City")
 
-    import json
-    timestamp_labels_js = json.dumps(timestamps)
+    # Small reports still open directly from disk. Larger reports load the
+    # published data once, without duplicating the history in the HTML.
+    data_path = Path(output_dir) / "data.json"
+    inline_data = "null"
+    if data_path.stat().st_size <= 512 * 1024 and not (data_path.parent / HISTORY_DIR).exists():
+        inline_data = data_path.read_text(encoding="utf-8").replace("<", r"<")
 
     with open(boundaries_geojson_path, "r", encoding="utf-8") as f:
         boundary_geojson_str = f.read()
 
     html = _build_map_html(
-        geojson_str=json.dumps(geojson),
+        inline_data=inline_data,
         boundary_geojson_str=boundary_geojson_str,
-        center_lon=center_lon,
-        center_lat=center_lat,
+        center_lon=(west + east) / 2,
+        center_lat=(south + north) / 2,
         city_name=city_name,
-        timestamps_js=timestamp_labels_js,
-        n_timestamps=len(timestamps),
         attribute_rules_js=json.dumps(ATTRIBUTE_RULES),
     )
 
@@ -934,10 +887,12 @@ def generate_completeness_map(data, output_dir, silent=False):
         print(f"[completeness] Map written to {outpath}")
 
 
-def _build_map_html(geojson_str, boundary_geojson_str, center_lon, center_lat, city_name, timestamps_js, n_timestamps, attribute_rules_js):
-    """Build the standalone MapLibre GL HTML string."""
+def _build_map_html(
+    inline_data, boundary_geojson_str, center_lon, center_lat, city_name,
+    attribute_rules_js,
+):
+    """Build the MapLibre GL HTML document."""
 
-    last_idx = n_timestamps - 1
     favicon_url = branding_asset_url("favicon", "../../oswm_runtime")
     project_logo_url = branding_asset_url("logos.project", "../../oswm_runtime")
 
@@ -1062,6 +1017,7 @@ def _build_map_html(geojson_str, boundary_geojson_str, center_lon, center_lat, c
 <body>
 
 <div id="map"></div>
+<p id="map-status" role="status" style="position:absolute; top:12px; left:12px; z-index:1000; padding:8px; background:#0f172a; color:#f8fafc;">Loading completeness data…</p>
 
 <div class="top-bar">
   <div class="header-left">
@@ -1095,13 +1051,13 @@ def _build_map_html(geojson_str, boundary_geojson_str, center_lon, center_lat, c
     <div class="divider"></div>
     <label style="color:#00f2fe; font-weight:600;"><input type="checkbox" id="show-features-cb"> Show Features</label>
   </div>
-  <div class="divider" id="time-divider" style="display:{{'block' if n_timestamps > 1 else 'none'}}"></div>
-  <div class="slider-group" id="time-slider-group" style="display:{{'block' if n_timestamps > 1 else 'none'}}">
+  <div class="divider" id="time-divider" style="display:none"></div>
+  <div class="slider-group" id="time-slider-group" style="display:none">
     <div class="label-row">
       <span>Timestamp</span>
       <span id="ts-label"></span>
     </div>
-    <input type="range" id="ts-slider" min="0" max="{last_idx}" value="{last_idx}" step="1">
+    <input type="range" id="ts-slider" min="0" step="1">
   </div>
 </div>
 
@@ -1152,13 +1108,75 @@ def _build_map_html(geojson_str, boundary_geojson_str, center_lon, center_lat, c
 </div>
 
 <script>
-let protocol = new pmtiles.Protocol();
-maplibregl.addProtocol("pmtiles", protocol.tile);
-
-const TIMESTAMPS = {timestamps_js};
-const GEOJSON = {geojson_str};
-const BOUNDARY_GEOJSON = {boundary_geojson_str};
 const ATTRIBUTE_RULES = {attribute_rules_js};
+
+async function fetchCompletenessFile(path) {{
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(path + ' returned HTTP ' + response.status);
+  return response;
+}}
+
+async function loadCompletenessData() {{
+  const inlineData = {inline_data};
+  const data = inlineData ?? await (await fetchCompletenessFile('./data.json')).json();
+  if (data.format !== '{ARCHIVE_FORMAT}') return data;
+
+  if (!/^[0-9a-f]{{64}}$/.test(data.archive) || !Number.isInteger(data.parts) || data.parts < 1) {{
+    throw new Error('Invalid completeness history index');
+  }}
+  const parts = [];
+  for (let i = 0; i < data.parts; i++) {{
+    const name = String(i).padStart(6, '0') + '.bin';
+    const response = await fetchCompletenessFile('./{HISTORY_DIR}/' + data.archive + '/' + name);
+    parts.push(await response.blob());
+  }}
+  const gzipStream = new Blob(parts).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Response(gzipStream).json();
+}}
+
+function completenessGeoJSON(data) {{
+  const features = [];
+  const dates = new Map(data.timestamps.map((date, i) => [date, i]));
+  const fields = [
+    'road_length', 'footway_length', 'sidewalk_length', 'footway_ratio', 'sidewalk_ratio',
+    ...Object.keys(ATTRIBUTE_RULES).map(tag => tag + '_ratio')
+  ];
+  for (const [zoom, level] of Object.entries(data.zoom_levels)) {{
+    for (const [tile, info] of Object.entries(level.tiles)) {{
+      const [w, s, e, n] = info.bbox;
+      const properties = {{tile_id: tile, zoom: Number(zoom), bbox: info.bbox}};
+      for (const entry of info.data) {{
+        const date = dates.get(entry.timestamp);
+        if (date === undefined) continue;
+        for (const field of fields) {{
+          if (Object.hasOwn(entry, field)) properties[field + '_t' + date] = entry[field];
+        }}
+      }}
+      features.push({{
+        type: 'Feature',
+        geometry: {{type: 'Polygon', coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]]}},
+        properties
+      }});
+    }}
+  }}
+  return {{type: 'FeatureCollection', features}};
+}}
+
+loadCompletenessData().then(data => {{
+const TIMESTAMPS = data.timestamps;
+const lastIdx = TIMESTAMPS.length - 1;
+const GEOJSON = completenessGeoJSON(data);
+const BOUNDARY_GEOJSON = {boundary_geojson_str};
+const protocol = new pmtiles.Protocol();
+maplibregl.addProtocol("pmtiles", protocol.tile);
+document.getElementById('map-status').hidden = true;
+const timeSlider = document.getElementById('ts-slider');
+timeSlider.max = lastIdx;
+timeSlider.value = lastIdx;
+if (TIMESTAMPS.length > 1) {{
+  document.getElementById('time-slider-group').style.display = 'block';
+  document.getElementById('time-divider').style.display = 'block';
+}}
 const BASEMAP_URL = new URL('../../data/basemaps/dark.pmtiles', window.location.href).href;
 
 const map = new maplibregl.Map({{
@@ -1188,7 +1206,7 @@ let currentMode = 'geometry';
 let currentMetricGeom = 'footway';
 let currentMetricAttr = 'surface';
 let showFeatures = false;
-let currentTsIdx = {last_idx};
+let currentTsIdx = lastIdx;
 
 function ratioToColor(ratio) {{
   if (ratio === null || ratio === undefined) return 'rgba(71, 85, 105, 0.5)';
@@ -1214,7 +1232,7 @@ function ratioToColor(ratio) {{
 
 function updateFeatureColors() {{
   const isAttr = (currentMode === 'attributes');
-  const suffix = isAttr ? '_t' + {last_idx} : '_t' + currentTsIdx;
+  const suffix = isAttr ? '_t' + lastIdx : '_t' + currentTsIdx;
   const prop = isAttr ? (currentMetricAttr + '_ratio') : (currentMetricGeom === 'footway' ? 'footway_ratio' : 'sidewalk_ratio');
   const key = prop + suffix;
 
@@ -1343,7 +1361,7 @@ function renderStatsCharts() {{
   if (document.getElementById('stats-modal').style.display === 'none') return;
   const activeZ = getActiveZoomLevel();
   const isAttr = (currentMode === 'attributes');
-  const suffix = isAttr ? '_t' + {last_idx} : '_t' + currentTsIdx;
+  const suffix = isAttr ? '_t' + lastIdx : '_t' + currentTsIdx;
   const prop = isAttr ? (currentMetricAttr + '_ratio') : (currentMetricGeom === 'footway' ? 'footway_ratio' : 'sidewalk_ratio');
   const metricProp = prop + suffix;
   
@@ -1474,7 +1492,7 @@ map.on('load', () => {{
 
       const f = e.features[0];
       const p = f.properties;
-      const suffix = isAttr ? '_t' + {last_idx} : '_t' + currentTsIdx;
+      const suffix = isAttr ? '_t' + lastIdx : '_t' + currentTsIdx;
       
       const bStr = `${{p.bbox[0]}},${{p.bbox[1]}},${{p.bbox[2]}},${{p.bbox[3]}}`;
       const centerLat = (p.bbox[1] + p.bbox[3]) / 2;
@@ -1750,7 +1768,7 @@ document.getElementById('show-features-cb').addEventListener('change', (e) => {{
   updateFeatureLayers();
 }});
 
-document.getElementById('ts-slider').addEventListener('input', (e) => {{
+timeSlider.addEventListener('input', (e) => {{
   currentTsIdx = parseInt(e.target.value);
   updateTimestampLabel();
   updateFeatureColors();
@@ -1764,6 +1782,14 @@ document.getElementById('stats-btn').addEventListener('click', () => {{
 
 document.getElementById('close-stats').addEventListener('click', () => {{
   document.getElementById('stats-modal').style.display = 'none';
+}});
+}}).catch(error => {{
+  const status = document.getElementById('map-status');
+  status.hidden = false;
+  status.textContent = window.location.protocol === 'file:'
+    ? 'Open this report through a local web server to load its completeness data.'
+    : 'Completeness data could not be loaded. Reload the page to try again.';
+  console.error(error);
 }});
 </script>
 

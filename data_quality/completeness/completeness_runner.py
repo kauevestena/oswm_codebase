@@ -13,17 +13,18 @@ Output: quality_check/completeness/data.json
 
 import os
 import sys
-import json
 import argparse
+from pathlib import Path
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
-from functions import get_boundaries_bbox, record_datetime, create_folder_if_not_exists
+from completeness_storage import load_completeness, save_completeness
+from functions import get_boundaries_bbox, record_datetime
 from completeness_lib import run_completeness_analysis, generate_completeness_map
 
 # Output paths
 OUTPUT_DIR = os.path.join("quality_check", "completeness")
-DATA_JSON_PATH = os.path.join(OUTPUT_DIR, "data.json")
+DATA_JSON_PATH = Path(OUTPUT_DIR) / "data.json"
 
 
 def main():
@@ -46,15 +47,10 @@ def main():
 
     # 2. Check for existing data.json
     existing_data = None
-    if os.path.exists(DATA_JSON_PATH):
-        try:
-            with open(DATA_JSON_PATH, "r") as f:
-                existing_data = json.load(f)
-            existing_ts = existing_data.get("timestamps", [])
-            p(f"Found existing data.json with {len(existing_ts)} timestamps: {existing_ts}")
-        except Exception as e:
-            p(f"Could not load existing data.json: {e}")
-            existing_data = None
+    if DATA_JSON_PATH.is_file():
+        existing_data = load_completeness(DATA_JSON_PATH)
+        existing_ts = existing_data.get("timestamps", [])
+        p(f"Found existing data.json with {len(existing_ts)} timestamps: {existing_ts}")
 
     # 3. Run analysis
     import time
@@ -71,10 +67,7 @@ def main():
     p(f"\n[completeness] Analysis completed in {elapsed:.1f}s ({elapsed/60:.1f} min)")
 
     # 4. Save JSON
-    create_folder_if_not_exists(OUTPUT_DIR)
-    # Keep the full history while limiting the size of the published JSON.
-    with open(DATA_JSON_PATH, "w", encoding="utf-8") as output:
-        json.dump(results, output, ensure_ascii=False, separators=(",", ":"))
+    save_completeness(DATA_JSON_PATH, results)
     p(f"Data saved to {DATA_JSON_PATH}")
 
     # 5. Generate map

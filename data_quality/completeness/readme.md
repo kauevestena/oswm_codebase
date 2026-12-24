@@ -31,5 +31,5 @@ python oswm_codebase/data_quality/completeness/completeness_runner.py --silent
 
 The module generates artifacts in the standard OSWM Data Quality output directory (`quality_check/completeness/`):
 
-1.  **`data.json`**: A structured JSON dataset containing the raw nested multi-zoom results and historical timestamp tracking.
-2.  **`index.html`**: A standalone, interactive MapLibre GL JS choropleth map. It features an integrated UI that allows users to toggle between "Footways to Roads" and "Sidewalks to Roads" metrics, and scrub through historical timeframes using an interactive slider.
+1.  **`data.json`** contains the multi-zoom results and complete timestamp history up to 80 MiB. Above that size it holds an `oswm-completeness-gzip-v1` index. Its `archive` identifies a subdirectory of `history/` and `parts` is the number of zero-based, six-digit `.bin` files. Concatenate those files in order and decompress the gzip stream to recover the same JSON schema.
+2.  **`index.html`** displays the interactive MapLibre GL JS choropleth and timestamp slider. Small reports embed the dataset. Larger reports fetch it when the page opens and need to be served over HTTP or HTTPS.
