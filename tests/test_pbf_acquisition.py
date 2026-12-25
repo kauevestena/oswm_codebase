@@ -7,7 +7,6 @@ import ast
 import hashlib
 import json
 import os
-import sys
 
 import osmium
 import osmnx
@@ -309,8 +308,6 @@ def test_full_acquisition_uses_snapshot_cutoff_and_preserves_raw_on_failure(tmp_
     boundary = gpd.GeoDataFrame(geometry=[AOI], crs=4326)
     raw = {name: str(tmp_path / f"{name}.parquet") for name in ["sidewalks", "kerbs"]}
     for path in raw.values(): Path(path).write_bytes(b"previous raw data")
-    boundary_path = tmp_path / "boundary.geojson"
-    boundary_path.touch()
     registry = {}
     reports = {}
 
@@ -319,14 +316,13 @@ def test_full_acquisition_uses_snapshot_cutoff_and_preserves_raw_on_failure(tmp_
         if fail: raise OverpassAcquisitionError("all providers unavailable")
         return features
 
-    monkeypatch.setitem(sys.modules, "watcher_lib", SimpleNamespace(_load_last_processed_time=lambda key: previous))
-    monkeypatch.setenv("OSWM_FORCE_FULL_FETCH", "1")
     main = load_function("getting_data.py", "main", dict(
-        os=os, gpd=SimpleNamespace(read_file=lambda path: boundary), ox=osmnx,
+        os=os, ox=osmnx,
         layer_tags_dict={"sidewalks": {"footway": ["sidewalk"]}, "kerbs": {"kerb": ["lowered"]}},
-        paths_dict={"data_raw": raw}, boundaries_folderpath=str(tmp_path),
-        boundaries_geojson_path=str(boundary_path), boundaries_path=str(boundary_path),
-        boundaries_infos_path=str(tmp_path / "infos.json"), CITY_NAME="Test",
+        paths_dict={"data_raw": raw},
+        ensure_node_boundary=lambda: boundary.geometry.iloc[0],
+        read_json=lambda path: {"Data Fetching": isoformat_utc(previous)},
+        METADATA_TIMEZONE="UTC",
         OTHER_FOOTWAY_EXCLUSION_RULES={}, updating_infos_path=str(tmp_path / "registry.json"),
         create_folder_if_not_exists=lambda path: None,
         dump_json=lambda data, path: reports.update({str(path): data}),

@@ -37,6 +37,12 @@ def pbf_options_from_config(config, *, minimum_timestamp=None):
     get = config.get if isinstance(config, Mapping) else lambda k, d: getattr(config, k, d)
     if not get("PBF_FALLBACK_ENABLED", True):
         return None
+    return regional_snapshot_options(config, minimum_timestamp=minimum_timestamp)
+
+
+def regional_snapshot_options(config, *, minimum_timestamp=None):
+    """Read download settings shared by snapshot fallback and replication."""
+    get = config.get if isinstance(config, Mapping) else lambda k, d: getattr(config, k, d)
     return {
         "region": get("PBF_REGION", "auto"),
         "cache_dir": get("PBF_CACHE_DIR", ".cache/oswm/pbf"),

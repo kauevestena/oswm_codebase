@@ -1,12 +1,7 @@
 """
 Completeness analysis runner for OSWM.
 
-Hybrid pipeline:
-- Current month: computed from local GeoParquet data (fast, offline)
-- Historical months: OHSOME API at Z15 (fewer calls than Z17)
-
-First run:  3 prior months via OHSOME + current month local = 4 timestamps
-Monthly:    +1 current (local) + -1 historical (OHSOME extending backwards)
+Compute the current snapshot from local data and retain published history.
 
 Output: quality_check/completeness/data.json
 """
@@ -30,7 +25,8 @@ DATA_JSON_PATH = Path(OUTPUT_DIR) / "data.json"
 def main():
     parser = argparse.ArgumentParser(description="OSWM Completeness Analysis")
     parser.add_argument("--silent", action="store_true", help="Run in automated silent mode")
-    parser.add_argument("--offline", action="store_true", help="Run in offline mode without OHSOME queries")
+    parser.add_argument("--offline", action="store_true", default=True,
+                        help="Use local data and retain published history (default)")
     args = parser.parse_args()
 
     def p(msg):
@@ -38,7 +34,7 @@ def main():
             print(msg)
 
     p("=" * 60)
-    p("OSWM Completeness Analysis (Hybrid)")
+    p("OSWM Completeness Analysis")
     p("=" * 60)
 
     # 1. Get bounds

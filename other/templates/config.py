@@ -19,7 +19,8 @@
 # you should use "Salvador, Brazil", since just "Salvador" probably will return "El Salvador", the country
 CITY_NAME = "Curitiba"
 
-# simple name, spaces must be replaced by underscores, no special characters, all in lowercase
+# Lowercase node ID used in the index map's data/regional_refresh.csv.
+# Use underscores for spaces and keep this ID stable after registration.
 CITY_SHORTNAME = "curitiba"
 
 # Prefer an exact OpenStreetMap administrative relation for repeatable node
@@ -51,7 +52,7 @@ OVERPASS_ENDPOINTS = (
 OVERPASS_ATTEMPTS_PER_ENDPOINT = 2
 OVERPASS_BACKOFF_SECONDS = 5
 
-# Independent current-snapshot fallback after all Overpass attempts fail.
+# Geofabrik settings used for city replication and the standalone snapshot fallback.
 # "auto" selects the smallest Geofabrik region covering the entire boundary.
 # Use a Geofabrik region ID such as "chugoku" to pin a region (coverage checked).
 PBF_FALLBACK_ENABLED = True

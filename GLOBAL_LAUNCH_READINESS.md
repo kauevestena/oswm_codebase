@@ -1,6 +1,6 @@
 # OSWM global-launch readiness
 
-## Decision
+## Original Milan pilot decision
 
 The shared codebase is ready to support a **controlled Milan pilot**, but a
 many-node global launch should wait for hosted cold-start, no-change, and
@@ -68,26 +68,26 @@ from complete-rebuild directories.
 - `OSM_RELATION_ID` avoids fuzzy city selection for known administrative
   boundaries. Nominatim lookup has an OSWM user agent, timeout, bounded retry,
   exponential backoff, and polygon validation.
-- Overpass cold acquisition has explicit endpoints, bounded attempts, backoff,
-  and actionable terminal failure. It never retries forever.
-- The fallback bounding-box GeoDataFrame is explicitly EPSG:4326.
-- Incremental OHSOME updates are prepared before publication, fail closed on a
-  missing layer/provider error, deduplicate element identities, and record the
-  provider watermark actually applied rather than an unverified wall-clock
-  time.
+- Cold builds create the boundary, then download a covering Geofabrik extract
+  and validate the buffered city checkpoint. The configured fallback bounding
+  box is explicitly EPSG:4326.
+- Later builds replay regional diffs and record the applied snapshot time.
+  Hosted builds use the node's distinct quarterly slot from the index map.
+- Standalone current-snapshot acquisition can use bounded Overpass calls with
+  a Geofabrik fallback.
 
 ### Deterministic pipeline state
 
 `pipeline_decision.py` emits JSON with one of three modes:
 
-- `generate`: cold start, OSM change/inconclusive check, or explicit force;
+- `generate`: cold start or an unpublished replication checkpoint;
 - `rebuild`: unchanged raw inputs but a new core revision or missing derived
   product;
 - `skip`: no OSM change, the exact core revision already succeeded, and all
   declared outputs exist.
 
 `OSWM_FORCE_REGEN` is wired into the daily runner. A codebase revision change
-forces a derived rebuild even when the OSM watcher reports no changes. The
+forces a derived rebuild even when the Geofabrik checkpoint is unchanged. The
 daily runner records success only after every stage and every required output
 passes.
 
@@ -140,26 +140,14 @@ Current local evidence on this branch:
 These are contract and fixture tests. They are intentionally not presented as
 a successful live Milan generation.
 
-## Enrolling Milan (or another new node)
+## Enrolling a new node
 
-1. Shallow-clone the reference node without trusting its generated state.
-2. Create an isolated branch and initialize the recorded submodule gitlink.
-3. Run the dry reset, inspect the listed paths, then apply it.
-4. Set at least `CITY_NAME`, `CITY_SHORTNAME`, `REPO_NAME`, bounding box,
-   midpoint, `OSM_RELATION_ID`, `NODE_DAILY_CRON`, and `NODE_WEEKLY_CRON`.
-5. Pin a core revision that passed core CI; do not configure the submodule to
-   float automatically.
-6. Run `python oswm_codebase/special_updates.py` and review the workflow/state
-   diff.
-7. Run core tests and the node readiness audit before any generation.
-8. Run one read-only hosted cold start with logs and resource metrics. Do not
-   push its output until the required-output, PMTiles, stale-output, and 95 MiB
-   gates pass.
-9. Run an immediate second cycle and require the machine decision to be
-   `skip`. Then test a known small incremental fixture/change.
-10. Visually verify the deployed homepage, MapLibre themes, charts, printable
-    snapshot, routing, hazard views, quality pages, statistics, metadata, and
-    static API.
+Follow the [new-node setup instructions](README.md#first-build-for-a-new-node)
+to clear inherited products, configure the node, and assign its refresh slot.
+Run a hosted build with `dry_run: true` to validate the required products,
+PMTiles and file sizes before publication. A second run against the same
+checkpoint should select `skip` once the first successful publication has
+been recorded. Then verify an incremental update and the deployed site.
 
 ## Remaining launch gates
 

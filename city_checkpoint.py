@@ -118,7 +118,9 @@ def refresh_checkpoint(regional, checkpoint, receipt, folder, bounds, today, min
 def maintain_checkpoint(checkpoint, polygon, day, today, *, regional=None,
                         metres=DEFAULT_BUFFER_METRES, server=None):
     bounds = buffered_bounds(polygon, metres)
-    slot = latest_refresh_slot(today, day)
+    # Unregistered previews use a rolling interval. Fleet nodes use their
+    # assigned quarterly slot from the index map.
+    slot = today - timedelta(days=89) if day is None else latest_refresh_slot(today, day)
     receipt = checkpoint.with_suffix(checkpoint.suffix + ".refresh.json")
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
     directory = os.open(checkpoint.parent, os.O_RDONLY)

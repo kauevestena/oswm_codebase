@@ -6,7 +6,7 @@ OSWM is a decentralized, modular, GitHub-hosted ecosystem for inventorying, visu
 
 ## Role of this repository
 
-This repository is not a complete deployed node by itself. Individual city or regional repositories include it as a Git submodule named `oswm_codebase` and add their own configuration, source data, generated data, and published pages.
+City and regional nodes own their configuration and published data. They check out the shared build engine as `oswm_codebase/` through a reusable workflow or use a pinned submodule in legacy setups.
 
 The responsibilities are intentionally separated:
 
@@ -230,24 +230,25 @@ The identical `assets/homepage/favicon_homepage.png` and the non-clean `assets/p
 - Node.js 22+ and npm for the JavaScript tests (ECharts is a test-only dependency);
 - a local HTTP server for browser smoke tests (Python's standard library is sufficient).
 
-For integration work, start with a node so relative paths and generated outputs are exercised in their real topology:
+For integration work, start with a node so relative paths and generated outputs are exercised in their real topology. From a checkout of this codebase:
 
 ```bash
-git clone --recurse-submodules https://github.com/kauevestena/opensidewalkmap_beta.git
+git clone https://github.com/kauevestena/opensidewalkmap_beta.git
+bash local_setup.sh opensidewalkmap_beta
 cd opensidewalkmap_beta
-
-python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r oswm_codebase/requirements.txt
+bash oswm_codebase/runners/daily.sh
 ```
 
-If the node was cloned without submodules:
+The setup script reuses an existing build-engine checkout. For a thin node it clones core `main` by default. Set `OSWM_CORE_REF` to a branch or tag before running it to select another revision. For a legacy node it uses the recorded submodule commit. Use Python 3.12 with the locked requirements.
 
-```bash
-git submodule sync --recursive
-git submodule update --init --recursive
-```
+The daily runner creates the boundary when needed, seeds the city checkpoint from Geofabrik, and applies regional diffs on later runs. Keep `data/replication/city.osm.pbf` and its refresh receipt between runs. A local build uses a 90-day full-refresh interval by default. Set `OSWM_REPLICATION_SCHEDULE` to a local copy of the index map's `data/regional_refresh.csv` to mirror the hosted quarterly slot.
+
+### First build for a new node
+
+1. Create the node from the [reference template](https://github.com/kauevestena/opensidewalkmap_beta), install the local build engine, and edit `config.py` for the city. Set `CITY_SHORTNAME` to the ID you will register in the index map, and set the city boundary and GitHub repository details.
+2. From the new node root, review `python oswm_codebase/node_outputs.py --root . reset-node`, then run it with `--apply` to clear the template's generated products and checkpoint. Commit the configured node and removal of inherited data before running hosted builds.
+3. Run `bash oswm_codebase/runners/daily.sh` for a local preview. To publish through GitHub Actions, register the node and an unused refresh day in the [index map](https://github.com/kauevestena/opensidewalkmap), enable GitHub Actions as the Pages source, and run **data_daily_updating**. It finds the configured `CITY_SHORTNAME` in the refresh table and dispatches Pages after a successful publication commit.
 
 To develop this repository from within a node, create or check out the desired branch inside `oswm_codebase/`, but run generators from the node root because their inputs and outputs are node-relative:
 
@@ -263,12 +264,12 @@ python oswm_codebase/datahub/datahub_index_generator.py
 The full runners are available when the node data and external dependencies are configured:
 
 ```bash
-sh oswm_codebase/runners/setup.sh
-sh oswm_codebase/runners/daily.sh
-sh oswm_codebase/runners/weekly.sh
+bash oswm_codebase/runners/setup.sh
+bash oswm_codebase/runners/daily.sh
+bash oswm_codebase/runners/weekly.sh
 ```
 
-These pipelines can download data and rewrite many committed node outputs. Review the node diff before committing. `local_setup.sh` automates cloning the current reference node, materializing its recorded submodule gitlink, creating `.venv`, and installing `requirements.txt`; the explicit commands above are preferable when you need control over the pinned revision.
+These pipelines can download data and rewrite many committed node outputs. Review the node diff before committing.
 
 ## Testing and validation
 
