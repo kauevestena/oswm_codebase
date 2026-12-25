@@ -264,9 +264,9 @@ python oswm_codebase/datahub/datahub_index_generator.py
 The full runners are available when the node data and external dependencies are configured:
 
 ```bash
-sh oswm_codebase/runners/setup.sh
-sh oswm_codebase/runners/daily.sh
-sh oswm_codebase/runners/weekly.sh
+bash oswm_codebase/runners/setup.sh
+bash oswm_codebase/runners/daily.sh
+bash oswm_codebase/runners/weekly.sh
 ```
 
 These pipelines can download data and rewrite many committed node outputs. Review the node diff before committing.
