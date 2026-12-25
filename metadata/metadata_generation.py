@@ -89,7 +89,7 @@ FOLDER_PROFILES: dict[str, dict[str, Any]] = {
         "title": "Raw pedestrian-network data",
         "abstract": "Unfiltered pedestrian-network extracts acquired for the configured node area.",
         "process": "Acquired from OpenStreetMap-compatible services for the configured node coverage.",
-        "sources": ["OpenStreetMap", "ohsome API"],
+        "sources": ["OpenStreetMap"],
     },
     "tiles": {
         "title": "Pedestrian-network vector tiles",
@@ -105,9 +105,9 @@ FOLDER_PROFILES: dict[str, dict[str, Any]] = {
     },
     "updates": {
         "title": "Update and version history",
-        "abstract": "Refresh status, OSM changeset monitoring, and feature-version history.",
-        "process": "Generated from node workflow executions and OpenStreetMap history services.",
-        "sources": ["OpenStreetMap", "ohsome API", "OSWM workflows"],
+        "abstract": "Refresh status, archived changeset activity, and feature-version history.",
+        "process": "Generated from node workflows, acquisition records, and OpenStreetMap feature versions.",
+        "sources": ["OpenStreetMap", "OSWM workflows"],
     },
     "vrts": {
         "title": "Virtual dataset descriptors",
@@ -392,7 +392,7 @@ def _responsible_parties(context: dict[str, Any]) -> list[dict[str, str]]:
     ]
 
 
-def _folder_profile(relative: PurePosixPath) -> dict[str, Any]:
+def _folder_profile(relative: PurePosixPath, provider: str | None = None) -> dict[str, Any]:
     if not relative.parts:
         return {
             "title": "Node data",
@@ -402,6 +402,10 @@ def _folder_profile(relative: PurePosixPath) -> dict[str, Any]:
         }
 
     key = relative.parts[0] if relative.parts else "data"
+    if key in {"raw", "updates"} and provider in ("geofabrik_city_replication", "geofabrik_pbf", "overpass"):
+        profile = FOLDER_PROFILES[key]
+        source = "Overpass API" if provider == "overpass" else "Geofabrik"
+        return {**profile, "sources": [*profile["sources"], source]}
     default_title = _humanize(key)
     return FOLDER_PROFILES.get(
         key,
@@ -610,7 +614,7 @@ def _file_record(
     data_rel = PurePosixPath("data") / relative_posix
     metadata_path = _metadata_path_for_file(path, data_root, metadata_root)
     metadata_rel = metadata_path.relative_to(metadata_root.parent).as_posix()
-    profile = _folder_profile(relative_posix)
+    profile = _folder_profile(relative_posix, context.get("acquisition_provider"))
     media_type, format_name = _media_type(path)
     checksum = _sha256(path) if calculate_checksums else None
     profile_domain, include_feature_catalogue = _resource_domain(path, data_root)
@@ -684,7 +688,7 @@ def _collection_record(
     metadata_path = _collection_metadata_path(directory, data_root, metadata_root)
     metadata_rel = metadata_path.relative_to(metadata_root.parent).as_posix()
     data_rel = PurePosixPath("data") / relative_posix
-    profile = _folder_profile(relative_posix)
+    profile = _folder_profile(relative_posix, context.get("acquisition_provider"))
     collection_title = profile["title"]
     profile_domain, include_feature_catalogue = _collection_domain(directory, data_root)
     if relative.parts[1:]:
@@ -811,6 +815,9 @@ def generate_metadata(
         raise FileNotFoundError(f"OSWM data directory not found: {data_root}")
 
     context = _node_context(root)
+    acquisition = _load_json(data_root / "updates/acquisition.json", {})
+    if isinstance(acquisition, dict):
+        context["acquisition_provider"] = acquisition.get("provider")
     revision = _codebase_revision()
     updated, registry = _parse_registry_timestamp(root, context["timezone"])
     spatial = _boundary_spatial(root, context["base_url"])

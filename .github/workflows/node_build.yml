@@ -18,7 +18,7 @@ on:
         default: false
         type: boolean
       replication_node:
-        description: Optional node ID from the index map refresh table
+        description: Override CITY_SHORTNAME in the index map refresh table
         type: string
         default: ""
       dry_run:
@@ -58,7 +58,7 @@ jobs:
         run: echo "OSWM_CORE_REVISION=$(git -C oswm_codebase rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - name: Check out the index map refresh table
-        if: inputs.mode == 'daily' && inputs.replication_node != ''
+        if: inputs.mode == 'daily'
         uses: actions/checkout@v4
         with:
           repository: kauevestena/opensidewalkmap
@@ -90,7 +90,7 @@ jobs:
           OSWM_BUILD_MODE: ${{ inputs.mode }}
           OSWM_REPLICATION_NODE: ${{ inputs.mode == 'daily' && inputs.replication_node || '' }}
         run: |
-          if [[ -n "$OSWM_REPLICATION_NODE" ]]; then
+          if [[ "$OSWM_BUILD_MODE" == "daily" ]]; then
             export OSWM_REPLICATION_SCHEDULE=.oswm-index/data/regional_refresh.csv
           fi
           case "$OSWM_BUILD_MODE" in

@@ -8,7 +8,7 @@ from xml.etree import ElementTree
 import geopandas as gpd
 from constants import *
 from shapely import box
-from boundary_acquisition import resolve_boundary
+from boundary_acquisition import BoundaryAcquisitionError, resolve_boundary
 from time_utils import isoformat_utc
 
 """
@@ -581,6 +581,39 @@ def bbox_geodataframe(bbox, resort=True):
         bbox = resort_bbox(bbox)
 
     return gpd.GeoDataFrame(geometry=[box(*bbox)], crs="EPSG:4326")
+
+
+def ensure_node_boundary():
+    """Materialize the node's boundary before either replication or acquisition."""
+    from shapely.geometry import shape
+
+    if os.path.isfile(boundaries_geojson_path):
+        boundary = gpd.read_file(boundaries_geojson_path)
+    else:
+        try:
+            geometry = shape(get_territory_polygon(CITY_NAME, outpath_metadata=boundaries_md_path))
+            if geometry.geom_type not in {"Polygon", "MultiPolygon"} or geometry.is_empty or not geometry.is_valid:
+                raise ValueError("The resolved boundary is not a valid polygon")
+            boundary = gpd.GeoDataFrame(geometry=[geometry], crs="EPSG:4326")
+        except (BoundaryAcquisitionError, ValueError) as exc:
+            print(f"[boundary] Using the configured fallback bounding box: {exc}")
+            boundary = bbox_geodataframe(BOUNDING_BOX)
+            dump_json({"class": "bounding_box"}, boundaries_md_path)
+        create_folder_if_not_exists(boundaries_folderpath)
+        boundary.to_file(boundaries_geojson_path, driver="GeoJSON")
+
+    if not os.path.isfile(boundaries_path):
+        save_geoparquet(boundary, boundaries_path)
+    polygon = boundary.geometry.iloc[0]
+    metric = boundary.to_crs(boundary.estimate_utm_crs()).geometry.iloc[0]
+    dump_json({
+        "name": CITY_NAME,
+        "area": round(metric.area, 3),
+        "perimeter": round(metric.length, 3),
+        "bbox": list(boundary.total_bounds),
+        "center": [polygon.centroid.x, polygon.centroid.y],
+    }, boundaries_infos_path)
+    return polygon
 
 
 def resort_bbox(bbox):

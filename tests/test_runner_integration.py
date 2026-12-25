@@ -79,7 +79,7 @@ with (root / "events.log").open("a") as handle:
 if relative == os.environ.get("FAIL_STEP"):
     raise SystemExit(1)
 if relative == "prepare_daily_replication.py":
-    raise SystemExit(int(os.environ["REPLICATION_EXIT"]))
+    raise SystemExit(int(os.environ.get("REPLICATION_EXIT", "0")))
 if relative == "runtime_assets.py":
     path = root / "oswm_runtime/runtime_manifest.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -87,12 +87,12 @@ if relative == "runtime_assets.py":
 if relative == "build_provenance.py":
     path = root / "oswm-build.json"
     path.write_text('{"core": {"sha": "fixture"}}\\n')
+if relative == "data_quality/completeness/completeness_runner.py":
+    assert "--offline" in sys.argv
 if relative == "datahub/watcher/watcher_lib.py":
     with (root / "watcher_calls.log").open("a") as handle:
         handle.write(" ".join(sys.argv[1:]) + "\\n")
-    if any(argument.startswith("--render-") for argument in sys.argv):
-        raise SystemExit(0)
-    raise SystemExit(int(os.environ.get("WATCHER_EXIT", "0")))
+    assert sys.argv[1:] == ["--render-replication"]
 if relative == "getting_data.py":
     for item in %r:
         path = root / item
@@ -136,14 +136,15 @@ if relative == "filtering_adapting_data.py":
     )
 
 
-def _run(root: Path, *, revision: str, watcher_exit: int = 0, force: bool = False):
+def _run(root: Path, *, revision: str, replication_exit: int | None = None, force: bool = False):
     environment = os.environ.copy()
     environment.update({
         "PYTHON": sys.executable,
         "OSWM_CODEBASE_REVISION": revision,
-        "WATCHER_EXIT": str(watcher_exit),
         "OSWM_FORCE_REGEN": "true" if force else "false",
     })
+    if replication_exit is not None:
+        environment["REPLICATION_EXIT"] = str(replication_exit)
     return subprocess.run(
         ["bash", "oswm_codebase/runners/daily.sh"],
         cwd=root,
@@ -159,13 +160,13 @@ def test_cold_runner_fetches_then_generates_complete_contract(tmp_path):
     versioning = tmp_path / "data/updates/versioning"
     versioning.mkdir(parents=True)
     (versioning / "index.json").write_text("{}\n")
-    result = _run(tmp_path, revision="new", watcher_exit=1)
+    result = _run(tmp_path, revision="new", replication_exit=10)
     assert result.returncode == 0, result.stdout + result.stderr
     events = (tmp_path / "events.log").read_text()
     assert "getting_data.py" in events
     assert "getting_feature_versioning_data.py" in events
     assert "filtering_adapting_data.py" in events
-    assert events.count("datahub/watcher/watcher_lib.py") == 2
+    assert events.count("datahub/watcher/watcher_lib.py") == 1
 
 
 def test_weekly_runner_regenerates_versioning_consumers():
@@ -180,14 +181,14 @@ def test_weekly_runner_regenerates_versioning_consumers():
 
 def test_no_change_runner_skips_osm_dependent_generation(tmp_path):
     _prepare_fixture(tmp_path, complete=True, recorded_revision="same")
-    result = _run(tmp_path, revision="same", watcher_exit=0)
+    result = _run(tmp_path, revision="same")
     assert result.returncode == 0, result.stdout + result.stderr
     events = (tmp_path / "events.log").read_text()
     assert "getting_data.py" not in events
     assert "filtering_adapting_data.py" not in events
     assert "metadata/metadata_generation.py" in events
     assert events.index("metadata/metadata_generation.py") < events.index("metadata/stac_generation.py") < events.index("datahub/API/generate_api.py")
-    assert events.count("datahub/watcher/watcher_lib.py") == 1
+    assert "datahub/watcher/watcher_lib.py" not in events
 
 
 @pytest.mark.parametrize("status", [0, 1, 10])
@@ -197,7 +198,7 @@ def test_replication_runner_prioritizes_unpublished_checkpoint_and_stops_on_fail
     monkeypatch.setenv("OSWM_REPLICATION_NODE", "milan")
     monkeypatch.setenv("OSWM_REPLICATION_SCHEDULE", "refresh.csv")
     monkeypatch.setenv("REPLICATION_EXIT", str(status))
-    result = _run(tmp_path, revision="new", watcher_exit=2)
+    result = _run(tmp_path, revision="new")
     events = (tmp_path / "events.log").read_text().splitlines()
     assert events[0] == "prepare_daily_replication.py"
     if status == 1:
@@ -322,7 +323,7 @@ def test_missing_basemaps_force_rebuild_during_no_change_cycle(tmp_path):
     ):
         (tmp_path / relative).unlink()
 
-    result = _run(tmp_path, revision="same", watcher_exit=0)
+    result = _run(tmp_path, revision="same")
 
     assert result.returncode == 0, result.stdout + result.stderr
     decision = json.loads(
@@ -337,34 +338,33 @@ def test_missing_basemaps_force_rebuild_during_no_change_cycle(tmp_path):
 
 def test_codebase_change_rebuilds_derived_products_without_redownload(tmp_path):
     _prepare_fixture(tmp_path, complete=True, recorded_revision="old")
-    result = _run(tmp_path, revision="new", watcher_exit=0)
+    result = _run(tmp_path, revision="new")
     assert result.returncode == 0, result.stdout + result.stderr
     events = (tmp_path / "events.log").read_text()
     assert "getting_data.py" not in events
     assert "filtering_adapting_data.py" in events
-    assert events.count("datahub/watcher/watcher_lib.py") == 2
+    assert events.count("datahub/watcher/watcher_lib.py") == 1
     registry = json.loads((tmp_path / "data/updates/registry.json").read_text())
     assert registry[CODEBASE_REVISION_KEY] == "new"
 
 
 def test_lima_forced_rebuild_preserves_acquisition_without_refetching_raw_data(tmp_path, monkeypatch):
     _prepare_fixture(tmp_path, complete=True, recorded_revision="same")
-    # Lima's state at the migration run: complete raw inputs and an earlier
-    # successful Overpass acquisition. Rebuilding must not redownload them.
+    # A forced rebuild reuses current raw inputs when the checkpoint is unchanged.
     registry_path = tmp_path / "data/updates/registry.json"
     registry = json.loads(registry_path.read_text())
     registry["Data Fetching"] = "2026-10-13T13:21:12Z"
     registry_path.write_text(json.dumps(registry))
     acquisition = tmp_path / "data/updates/acquisition.json"
     acquisition.write_text(json.dumps({
-        "provider": "overpass", "acquired_at": "2026-10-13T13:21:12Z",
+        "provider": "geofabrik_city_replication", "snapshot_timestamp": "2026-10-13T13:21:12Z",
     }))
     preserved = {path: (tmp_path / path).read_bytes() for path in RAW_OUTPUTS}
     preserved["data/updates/acquisition.json"] = acquisition.read_bytes()
     # Any accidental acquisition would fail just as it did in the live run.
     monkeypatch.setenv("FAIL_STEP", "getting_data.py")
 
-    result = _run(tmp_path, revision="same", watcher_exit=0, force=True)
+    result = _run(tmp_path, revision="same", force=True)
 
     assert result.returncode == 0, result.stdout + result.stderr
     decision = json.loads((tmp_path / "data/updates/pipeline_decision.json").read_text())
@@ -375,7 +375,7 @@ def test_lima_forced_rebuild_preserves_acquisition_without_refetching_raw_data(t
                  "generation/routing_tiles_gen.py", "generation/hazard_tiles_gen.py",
                  "datahub/acquisition/generate_acquisition.py", "build_provenance.py"):
         assert step in events
-    assert (tmp_path / "watcher_calls.log").read_text().splitlines() == ["", "--render-only"]
+    assert (tmp_path / "watcher_calls.log").read_text().splitlines() == ["--render-replication"]
     assert all((tmp_path / path).read_bytes() == content for path, content in preserved.items())
     registry = json.loads(registry_path.read_text())
     assert registry["Data Fetching"] == "2026-10-13T13:21:12Z"
@@ -389,30 +389,29 @@ def test_forced_rebuild_requires_acquisition_when_any_raw_input_is_missing(tmp_p
     (tmp_path / missing_raw).unlink()
     monkeypatch.setenv("FAIL_STEP", "getting_data.py")
 
-    result = _run(tmp_path, revision="same", watcher_exit=0, force=True)
+    result = _run(tmp_path, revision="same", force=True)
 
     assert result.returncode != 0
     assert "getting_data" in (tmp_path / "data/updates/pipeline_failures.txt").read_text()
     assert "getting_data.py" in (tmp_path / "events.log").read_text().splitlines()
     assert "Pipeline Success" not in json.loads((tmp_path / "data/updates/registry.json").read_text())
-    assert "--render-current" not in (tmp_path / "watcher_calls.log").read_text()
+    assert not (tmp_path / "watcher_calls.log").exists()
 
 
-@pytest.mark.parametrize("watcher_exit", [1, 2])
-def test_forced_run_still_acquires_changes_or_inconclusive_data(tmp_path, watcher_exit):
+def test_forced_run_still_acquires_when_replication_advanced(tmp_path):
     _prepare_fixture(tmp_path, complete=True, recorded_revision="same")
 
-    result = _run(tmp_path, revision="same", watcher_exit=watcher_exit, force=True)
+    result = _run(tmp_path, revision="same", replication_exit=10, force=True)
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "getting_data.py" in (tmp_path / "events.log").read_text().splitlines()
-    assert (tmp_path / "watcher_calls.log").read_text().splitlines() == ["", "--render-current"]
+    assert (tmp_path / "watcher_calls.log").read_text().splitlines() == ["--render-replication"]
 
 
-def test_refresh_renders_current_watcher_only_after_step_failure_guard():
+def test_refresh_renders_watcher_only_after_step_failure_guard():
     daily = (ROOT / "runners/daily.sh").read_text()
     failure_guard = daily.index('if [ "${#FAILED_STEPS[@]}" -ne 0 ]')
-    render_current = daily.index("watcher_lib.py --render-current")
+    render_current = daily.index("watcher_lib.py --render-replication")
     require = daily.index("node_outputs.py --root . require", render_current)
     assert failure_guard < render_current < require
 

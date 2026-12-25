@@ -2,16 +2,25 @@
 
 from datetime import date, datetime, timedelta, timezone
 import gzip
+import importlib.util
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
 
 import osmium
 from osmium.replication import OsmosisState, ReplicationServer
 import pytest
-from shapely.geometry import box
+from shapely.geometry import box, mapping
 
+import city_checkpoint
 import city_replication
+import prepare_daily_replication
 from benchmarks.city_replication_history import replay_history
+from boundary_acquisition import BoundaryAcquisitionError
 from city_checkpoint import RegionalRefreshRequired, latest_refresh_slot, load_refresh_day, maintain_checkpoint
 from city_replication import ReplicationError, audit, buffered_bounds, setup_checkpoint, source_state, write_seed
+from pbf_acquisition import checkpoint_checksum
 from time_utils import isoformat_utc
 
 
@@ -58,6 +67,85 @@ class RecordedDiff(ReplicationServer):
         if self.missing:
             raise OSError("Missing test diff")
         return gzip.compress(f'<osmChange version="0.6">{self.changes[seq]}</osmChange>'.encode())
+
+
+@pytest.mark.parametrize("hosted", [False, True], ids=["local", "hosted"])
+def test_daily_replication_bootstraps_a_bare_node_and_then_uses_diffs(tmp_path, monkeypatch, hosted):
+    monkeypatch.chdir(tmp_path)
+    boundary = Path("data/boundaries")
+    config = SimpleNamespace(
+        CITY_NAME="Test City", CITY_SHORTNAME="test_city", METADATA_TIMEZONE="UTC",
+        BOUNDING_BOX=(0, 0, 0.01, 0.01), PBF_REGION="test",
+        boundaries_folderpath=str(boundary),
+        boundaries_geojson_path=str(boundary / "polygon.geojson"),
+        boundaries_md_path=str(boundary / "metadata.json"),
+        boundaries_path=str(boundary / "polygon.parquet"),
+        boundaries_infos_path=str(boundary / "infos.json"),
+        updating_infos_path="data/updates/registry.json",
+        data_updating_path="data/updates/index.html",
+    )
+    monkeypatch.setitem(sys.modules, "constants", config)
+    source = Path(prepare_daily_replication.__file__).with_name("functions.py")
+    spec = importlib.util.spec_from_file_location("bootstrap_fixture_functions", source)
+    boundary_functions = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(boundary_functions)
+    monkeypatch.setitem(sys.modules, "functions", boundary_functions)
+
+    def resolve(*args, **kwargs):
+        if not hosted:
+            raise BoundaryAcquisitionError("Unavailable in the local fixture")
+        return mapping(CITY), {"osm_id": 123}
+
+    monkeypatch.setattr(boundary_functions, "resolve_boundary", resolve)
+    monkeypatch.setenv("OSWM_REPLICATION_CHECKPOINT", str(city_replication.CHECKPOINT))
+    monkeypatch.delenv("OSWM_REPLICATION_NODE", raising=False)
+    monkeypatch.delenv("OSWM_REPLICATION_SCHEDULE", raising=False)
+    if hosted:
+        schedule = tmp_path / "schedule.csv"
+        schedule.write_text("node_id,day_of_month\ntest_city,11\n")
+        monkeypatch.setenv("OSWM_REPLICATION_SCHEDULE", str(schedule))
+
+    first = [node(1, .001), node(2, .003), way(10, (1, 2))]
+    regional = snapshot(tmp_path, 10, first)
+    changed_way = way(10, (1, 2), version=2, highway="pedestrian")
+    monkeypatch.setattr(city_checkpoint, "ReplicationServer",
+                        lambda url: RecordedDiff(f"<modify>{changed_way}</modify>"))
+    clock = SimpleNamespace(now=lambda zone: START)
+    monkeypatch.setattr(prepare_daily_replication, "datetime", clock)
+
+    downloads = []
+
+    def download(bounds, **options):
+        assert bounds.covers(CITY)
+        assert options["region"] == "test"
+        downloads.append(regional)
+        return regional, {}
+
+    monkeypatch.setattr(prepare_daily_replication, "regional_snapshot", download)
+    assert prepare_daily_replication.main() == 10
+    assert (boundary / "polygon.parquet").is_file()
+    assert json.loads((boundary / "infos.json").read_text())["name"] == config.CITY_NAME
+    metadata = json.loads((boundary / "metadata.json").read_text())
+    assert metadata == ({"osm_id": 123} if hosted else {"class": "bounding_box"})
+
+    checkpoint = city_replication.CHECKPOINT
+    state = source_state(checkpoint)
+    assert state.sequence == 10
+    acquisition = Path("data/updates/acquisition.json")
+    acquisition.parent.mkdir()
+    acquisition.write_text(json.dumps({
+        "provider": "geofabrik_city_replication", "source_url": state.url,
+        "sequence": state.sequence, "sha256": checkpoint_checksum(checkpoint),
+        "snapshot_timestamp": isoformat_utc(state.timestamp),
+    }))
+    clock.now = lambda zone: START + timedelta(days=1)
+    assert prepare_daily_replication.main() == 10
+    assert source_state(checkpoint).sequence == 11
+    assert downloads == [regional]
+
+    config.CITY_NAME = "Different City"
+    with pytest.raises(RuntimeError, match="Boundary data belongs to Test City"):
+        prepare_daily_replication.main()
 
 
 @pytest.mark.parametrize(("metres", "matches"), [(0, False), (250, True)])

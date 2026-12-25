@@ -33,6 +33,11 @@ jobs:
           ref: ${{ github.ref_name }}
           fetch-depth: 0
           submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: kauevestena/opensidewalkmap
+          path: .oswm-index
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -49,6 +54,8 @@ jobs:
           restore-keys: oswm-elevation-${{ runner.os }}-
       - run: python -m pip install -r oswm_codebase/requirements.txt
       - run: bash oswm_codebase/runners/daily.sh
+        env:
+          OSWM_REPLICATION_SCHEDULE: .oswm-index/data/regional_refresh.csv
       - name: Validate every generated PMTiles layer
         run: python oswm_codebase/other/auxiliary_scripts/validate_tiles.py
       - name: Commit generated data
